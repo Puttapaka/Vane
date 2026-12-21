@@ -1,0 +1,108 @@
+<p align="center"><img src="docs/images/icon.png" width="128" alt="Vane app icon"></p>
+<h1 align="center">Vane</h1>
+<p align="center">See how hot your Mac is, and decide how fast its fan runs.<br>Free, open source, and native to macOS.</p>
+
+![Vane's main window: fan speed, a bank of vanes, mode keys, temperatures and history](docs/images/main-dark.png)
+
+Vane's main control is a vent. Drag across it and the vanes open to the speed you want. The light behind them shows how fast the fan is really turning, and its colour shows how hot your Mac is.
+
+*Screenshots use sample readings.*
+
+## What it does
+
+### Pick a mode, or set a speed by hand
+
+| Mode | What happens |
+|---|---|
+| **Auto** | macOS decides, exactly as it does without Vane |
+| **Silent** | Stays slow until your Mac gets hot |
+| **Boost** | Runs at full speed |
+| **Custom** | Follows a curve you draw |
+| **Cool down** | Full speed for 60 seconds, then back to what you had |
+
+### Draw your own fan curve
+
+Drag the four points to choose how hard the fan works at each temperature. The curve can follow the CPU, GPU, SoC or whichever is hottest, and it can never slow the fan down as your Mac heats up.
+
+![The fan curve, with four draggable points and a marker for the current temperature](docs/images/curve.png)
+
+### Control it from the menu bar
+
+<img src="docs/images/panel.png" width="350" alt="The menu bar panel with speed, vent, mode keys and cool down">
+
+### Make it yours
+
+Choose what the menu bar shows, °C or °F, and when Vane hands the fan back to macOS.
+
+<img src="docs/images/settings.png" width="480" alt="The Settings window">
+
+### Light and dark
+
+![Vane in light appearance](docs/images/main-light.png)
+
+## Install
+
+**You need** macOS 14 or later on a Mac with Apple silicon and a fan. On a Mac without a fan, such as a MacBook Air, Vane shows sample readings only.
+
+1. Download the `.zip` from the [latest release](../../releases/latest) and open it.
+2. Move **Vane** to your Applications folder.
+3. Open it once. macOS will say it can't check the app, so follow the next section.
+
+### Opening Vane the first time
+
+Vane isn't notarized by Apple, so macOS blocks it until you approve it yourself:
+
+1. Open Vane, then close the warning.
+2. Go to **System Settings > Privacy & Security** and scroll down to the message about Vane.
+3. Click **Open Anyway** and confirm.
+
+On macOS 14 you can also Control-click Vane, choose **Open**, then **Open** again. You only do this once per version.
+
+Only approve apps you trust. You can read all of Vane's code here, compare the download with its published SHA-256, or [build it yourself](docs/DEVELOPMENT.md).
+
+### Why it asks for your password
+
+macOS only lets an administrator change fan speed. The first time you change it, Vane asks for your password once and installs:
+
+- `/Library/Application Support/Vane/vane-smc-helper`, a small tool that can only set a fan's speed or return it to automatic
+- `/etc/sudoers.d/vane-smc-helper`, a rule that lets administrator accounts run that one tool without a password
+
+macOS handles the password; Vane never sees it. Reading temperatures needs no password.
+
+## Is it safe?
+
+- Speeds always stay within the range your Mac's own hardware reports.
+- At 92 °C, Vane hands the fan back to macOS if you're in Silent or Custom. This is on by default.
+- When you quit, Vane returns the fan to macOS. This is on by default too.
+- Vane makes no network connections and collects nothing.
+
+If Vane is force-quit or crashes, the fan stays at its last speed. Open Vane and choose **Auto**, or restart your Mac. A fan that runs slower than macOS wants lets your Mac get hotter, so use Vane at your own risk.
+
+## Tested on
+
+Vane has only been tested on an M5 MacBook Pro (`Mac17,2`) with macOS 27.3. Other Apple silicon Macs with fans may work, but sensor names differ between models. The code has some support for Intel Macs, but it's untested and the download doesn't include it. [Tell us how it works on your Mac](../../issues/new/choose).
+
+## Uninstall
+
+1. In Vane, open **Settings** and click **Remove** next to **Fan access is on**.
+2. Quit Vane and move it to the Trash.
+
+If you already deleted Vane, remove its helper in Terminal:
+
+```bash
+sudo rm -rf "/Library/Application Support/Vane" /etc/sudoers.d/vane-smc-helper
+```
+
+## Contributing
+
+Reports from different Mac models help most. To work on the code, start with the [developer guide](docs/DEVELOPMENT.md).
+
+## Did you pay for Vane?
+
+Vane is free, and the original is always here. If someone sold you Vane, or a renamed app based on it, that sale didn't come from me, and you can get the original for nothing from this page. Sellers must also give you the source code and keep the credit to Puttapaka visible.
+
+## Licence
+
+Copyright © 2026 [Puttapaka](https://github.com/Puttapaka). Vane is available under the [GNU GPL, version 3 or later](LICENSE), with [additional terms](NOTICE.md) that keep the original author's credit visible in every version, including renamed ones.
+
+Vane isn't affiliated with Apple.

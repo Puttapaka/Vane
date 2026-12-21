@@ -1,0 +1,30 @@
+name: Problem or Mac compatibility report
+description: Something went wrong, or you want to say how Vane works on your Mac
+body:
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac
+      description: "Model and chip, from Apple menu > About This Mac"
+      placeholder: MacBook Pro 14-inch, M4 Pro
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true
+  - type: input
+    id: vane
+    attributes:
+      label: Vane version
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected and any message Vane showed. For a compatibility report, say whether temperatures and fan speed look right.
+    validations:
+      required: true
