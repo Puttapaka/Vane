@@ -38,7 +38,7 @@ struct SettingsView: View {
                 isOn: $controller.autoSafetyOverride
             )
             Seam()
-            row("On battery power", isOn: $controller.autoOnBattery)
+            row("On battery power", detail: "You can choose another mode until you reconnect power.", isOn: $controller.autoOnBattery)
             Seam()
             row("When Vane quits", isOn: $controller.restoreAutoOnQuit)
             Seam()

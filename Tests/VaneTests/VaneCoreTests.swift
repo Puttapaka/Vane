@@ -146,3 +146,65 @@ final class VaneCoreTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: installDir.path), ["vane-smc-helper"])
     }
 }
+
+extension VaneCoreTests {
+    @MainActor
+    func testWakeRestoresLatestSelectionAfterFirmwareReset() {
+        let controller = FanController(batteryPower: { false }, simulate: true)
+        for mode in [FanMode.boost, .custom, .silent, .boost, .auto] {
+            controller.select(mode)
+            controller.handleSystemWake()
+            controller.handleSystemWake()
+            XCTAssertEqual(controller.mode, mode)
+            XCTAssertEqual(controller.fans.count, 2)
+            for fan in controller.fans {
+                XCTAssertEqual(fan.isManual, mode != .auto)
+                if mode == .boost { XCTAssertEqual(fan.targetRPM, fan.maxRPM) }
+            }
+        }
+    }
+
+    @MainActor
+    func testBatterySelectionSurvivesUntilNextUnplug() {
+        final class Power { var onBattery: Bool? = false }
+        let power = Power()
+        let controller = FanController(batteryPower: { power.onBattery }, simulate: true)
+        controller.autoOnBattery = true
+        defer { controller.autoOnBattery = false }
+        controller.select(.boost)
+        power.onBattery = true
+        controller.handleSystemWake()
+        XCTAssertEqual(controller.mode, .auto)
+        controller.select(.custom)
+        power.onBattery = nil
+        controller.handleSystemWake()
+        power.onBattery = true
+        controller.handleSystemWake()
+        XCTAssertEqual(controller.mode, .custom)
+        power.onBattery = false
+        controller.handleSystemWake()
+        power.onBattery = true
+        controller.handleSystemWake()
+        XCTAssertEqual(controller.mode, .auto)
+    }
+
+    @MainActor
+    func testWakeDuringCooldownAndManualOverride() {
+        let controller = FanController(batteryPower: { false }, simulate: true)
+        controller.select(.auto)
+        controller.setTargetRPM(3100, forFan: 0)
+        controller.triggerCooldown()
+        controller.handleSystemWake()
+        XCTAssertTrue(controller.fans.allSatisfy { $0.targetRPM == $0.maxRPM })
+        controller.cancelCooldown(restorePrevious: true)
+        controller.handleSystemWake()
+        XCTAssertEqual(controller.fans[0].targetRPM, 3100)
+        XCTAssertFalse(controller.fans[1].isManual)
+        controller.triggerCooldown()
+        controller.setAllFans(fraction: 0.5)
+        XCTAssertEqual(controller.cooldownSecondsRemaining, 0)
+        controller.handleSystemWake()
+        XCTAssertTrue(controller.fans.allSatisfy { $0.targetRPM == $0.rpm(forFraction: 0.5) })
+        controller.select(.auto)
+    }
+}

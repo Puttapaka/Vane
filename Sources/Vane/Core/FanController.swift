@@ -49,7 +49,7 @@ public final class FanController {
             UserDefaults.standard.set(mode.rawValue, forKey: Keys.mode)
             onMenuBarNeedsUpdate?()
             guard !isSettingModeSilently else { return }
-            manualOverrideActive = false
+            heldTargets.removeAll()
             lastCurveEvalTemp = nil
             applyCurrentMode()
         }
@@ -60,10 +60,9 @@ public final class FanController {
             persistCurve()
             if cooldownSecondsRemaining > 0 {
                 // Keep cooling at full speed; the edited curve takes over when it ends.
-                heldTargetsBeforeCooldown = [:]
-                manualOverrideActive = false
+                heldTargets.removeAll()
             } else if mode == .custom {
-                manualOverrideActive = false
+                heldTargets.removeAll()
                 applyCurveSpeed(points: customCurve)
             }
         }
@@ -116,7 +115,8 @@ public final class FanController {
     public var autoOnBattery: Bool {
         didSet {
             UserDefaults.standard.set(autoOnBattery, forKey: Keys.autoOnBattery)
-            if autoOnBattery && isOnBatteryPower() && mode != .auto && cooldownSecondsRemaining == 0 {
+            batteryOverride = false
+            if autoOnBattery && batteryPower() == true && mode != .auto && cooldownSecondsRemaining == 0 {
                 resetToAuto()
             }
         }
@@ -220,10 +220,18 @@ public final class FanController {
     private var lastCurveEvalTemp: Double?
     private var lastWrittenTargets: [Int: Double] = [:]
     private var isSettingModeSilently: Bool = false
-    private var manualOverrideActive: Bool = false
-    private var heldTargetsBeforeCooldown: [Int: Double] = [:]
+    private var heldTargets: [Int: Double] = [:]
+    private var manualOverrideActive: Bool { !heldTargets.isEmpty }
+    private var cooldownGeneration = 0
+    private var batteryOverride = false
+    private let batteryPower: () -> Bool?
 
-    public init() {
+    public convenience init() {
+        self.init(batteryPower: Self.isOnBatteryPower)
+    }
+
+    init(batteryPower: @escaping () -> Bool?, simulate: Bool = false) {
+        self.batteryPower = batteryPower
         let defaults = UserDefaults.standard
         if let raw = defaults.string(forKey: Keys.mode), let saved = FanMode(rawValue: raw) {
             self.mode = saved
@@ -282,32 +290,29 @@ public final class FanController {
 
         self.launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
         self.isPasswordlessEnabled = writer.isPasswordlessInstalled
+        if simulate {
+            loadSimulatedHardware()
+            return
+        }
         bootstrapHardware()
         // Silent and Custom re-apply on the next sample; Boost needs an explicit push.
         if mode == .boost { applyCurrentMode() }
         startTimer()
     }
 
-    /// Re-syncs UI with hardware after macOS wakes from sleep (SMC often resets fans to Auto).
+    /// Firmware can clear manual control during sleep. Refresh telemetry and
+    /// run safety checks before restoring the latest request, even on a late wake.
     public func handleSystemWake() {
         lastCurveEvalTemp = nil
         lastWrittenTargets.removeAll()
-        sample()
-        if case .liveSMC = hardwareStatus {
-            let allAuto = fans.allSatisfy { !$0.isManual }
-            if allAuto && mode != .auto && cooldownSecondsRemaining == 0 {
-                isSettingModeSilently = true
-                mode = .auto
-                isSettingModeSilently = false
-            }
-        }
+        sample(restoringAfterWake: true)
         onMenuBarNeedsUpdate?()
     }
 
-    private func isOnBatteryPower() -> Bool {
+    private static func isOnBatteryPower() -> Bool? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let typeRef = IOPSGetProvidingPowerSourceType(info)?.takeRetainedValue() else {
-            return false
+              let typeRef = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else {
+            return nil
         }
         return (typeRef as String) == kIOPSBatteryPowerValue
     }
@@ -332,8 +337,9 @@ public final class FanController {
         if cooldownSecondsRemaining > 0 {
             cancelCooldown(restorePrevious: false)
         }
-        manualOverrideActive = false
+        heldTargets.removeAll()
         lastCurveEvalTemp = nil
+        batteryOverride = autoOnBattery && newMode != .auto && batteryPower() == true
         if newMode == .auto {
             resetToAuto()
         } else if mode == newMode {
@@ -350,9 +356,9 @@ public final class FanController {
             return
         }
         previousModeBeforeCooldown = mode
-        heldTargetsBeforeCooldown = manualOverrideActive
-            ? Dictionary(uniqueKeysWithValues: fans.map { ($0.id, $0.targetRPM) })
-            : [:]
+        guard seconds > 0 else { return }
+        cooldownGeneration += 1
+        let generation = cooldownGeneration
         cooldownSecondsRemaining = seconds
         safetyTriggeredMessage = nil
         setAllFans(fraction: 1.0, switchToCustom: false)
@@ -363,7 +369,7 @@ public final class FanController {
         ct.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(150))
         ct.setEventHandler { @Sendable [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.cooldownGeneration == generation else { return }
                 if self.cooldownSecondsRemaining <= 1 {
                     self.cancelCooldown(restorePrevious: true)
                 } else {
@@ -376,18 +382,15 @@ public final class FanController {
     }
 
     public func cancelCooldown(restorePrevious: Bool) {
+        cooldownGeneration += 1
         cooldownTimer?.cancel()
         cooldownTimer = nil
         cooldownSecondsRemaining = 0
         if restorePrevious {
             if previousModeBeforeCooldown == .auto {
                 resetToAuto()
-            } else if !heldTargetsBeforeCooldown.isEmpty {
-                for idx in fans.indices {
-                    if let rpm = heldTargetsBeforeCooldown[fans[idx].id] {
-                        setTargetRPM(rpm, forFan: idx)
-                    }
-                }
+            } else if manualOverrideActive {
+                restoreHeldTargets()
             } else {
                 // The mode itself never changed, so re-apply its speed explicitly.
                 lastCurveEvalTemp = nil
@@ -436,6 +439,29 @@ public final class FanController {
         }
     }
 
+    private func restoreHeldTargets() {
+        for idx in fans.indices {
+            let id = fans[idx].id
+            if let rpm = heldTargets[id] {
+                applyHeldTarget(rpm, at: idx)
+            } else if fans[idx].isManual {
+                fans[idx].isManual = false
+                if case .liveSMC = hardwareStatus { writeHardwareAuto(fanID: id) }
+            }
+        }
+    }
+
+    private func applyHeldTarget(_ rpm: Double, at idx: Int) {
+        let clamped = fans[idx].clamp(rpm)
+        let id = fans[idx].id
+        heldTargets[id] = clamped
+        fans[idx].targetRPM = clamped
+        fans[idx].isManual = true
+        if case .liveSMC = hardwareStatus {
+            writeHardwareTarget(fanID: id, rpm: clamped)
+        }
+    }
+
     /// Sets a manual target RPM for a specific fan (or all fans when `fanIndex` is nil).
     public func setTargetRPM(_ rpm: Double, forFan fanIndex: Int?) {
         lastErrorMessage = nil
@@ -450,15 +476,10 @@ public final class FanController {
         }
 
         for idx in targets {
-            let clamped = fans[idx].clamp(rpm)
-            fans[idx].targetRPM = clamped
-            fans[idx].isManual = true
-            if case .liveSMC = hardwareStatus {
-                writeHardwareTarget(fanID: fans[idx].id, rpm: clamped)
-            }
+            applyHeldTarget(rpm, at: idx)
         }
 
-        manualOverrideActive = true
+        batteryOverride = autoOnBattery && batteryPower() == true
         if mode == .auto || mode == .silent || mode == .boost {
             // Keep mode honest when user drags a dial manually without re-triggering curve write.
             isSettingModeSilently = true
@@ -471,10 +492,15 @@ public final class FanController {
     public func setAllFans(fraction: Double, switchToCustom: Bool = true) {
         lastErrorMessage = nil
         if switchToCustom {
-            manualOverrideActive = true
+            if cooldownSecondsRemaining > 0 { cancelCooldown(restorePrevious: false) }
+            batteryOverride = autoOnBattery && batteryPower() == true
         }
         for idx in fans.indices {
             let target = fans[idx].rpm(forFraction: fraction)
+            if switchToCustom {
+                applyHeldTarget(target, at: idx)
+                continue
+            }
             fans[idx].targetRPM = target
             fans[idx].isManual = true
             if case .liveSMC = hardwareStatus {
@@ -489,13 +515,12 @@ public final class FanController {
     }
 
     public func resetToAuto() {
-        lastErrorMessage = nil
-        mode = .auto
-        for idx in fans.indices {
-            fans[idx].isManual = false
-            if case .liveSMC = hardwareStatus {
-                writeHardwareAuto(fanID: fans[idx].id)
-            }
+        if cooldownSecondsRemaining > 0 { cancelCooldown(restorePrevious: false) }
+        batteryOverride = false
+        if mode == .auto {
+            applyCurrentMode()
+        } else {
+            mode = .auto
         }
     }
 
@@ -508,6 +533,7 @@ public final class FanController {
     }
 
     public func handleQuit() {
+        cooldownGeneration += 1
         cooldownTimer?.cancel()
         cooldownTimer = nil
         timer?.cancel()
@@ -606,7 +632,7 @@ public final class FanController {
         timer.schedule(deadline: .now() + tier.interval, repeating: tier.interval, leeway: tier.leeway)
     }
 
-    private func sample() {
+    private func sample(restoringAfterWake: Bool = false) {
         if case .liveSMC = hardwareStatus {
             let liveFans = smc.readFans()
             if !liveFans.isEmpty {
@@ -617,12 +643,22 @@ public final class FanController {
                 sensors = liveSensors
             }
         } else {
+            if restoringAfterWake {
+                // Simulate firmware dropping manual targets during sleep.
+                for idx in fans.indices {
+                    fans[idx].isManual = false
+                    fans[idx].targetRPM = fans[idx].minRPM
+                }
+            }
             stepSimulation()
         }
 
         // Optional battery saver: hand back to Auto automatically when unplugged.
-        if autoOnBattery && isOnBatteryPower() && mode != .auto && cooldownSecondsRemaining == 0 {
-            resetToAuto()
+        if autoOnBattery, let onBattery = batteryPower() {
+            if !onBattery { batteryOverride = false }
+            if onBattery && !batteryOverride && mode != .auto && cooldownSecondsRemaining == 0 {
+                resetToAuto()
+            }
         }
 
         // Safety override: if peak temp hits 92°C during low manual/silent control, restore Auto.
@@ -633,7 +669,15 @@ public final class FanController {
             safetyTriggeredMessage = nil
         }
 
-        if mode == .custom && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > 6.0 {
+        if restoringAfterWake {
+            if cooldownSecondsRemaining > 0 {
+                setAllFans(fraction: 1, switchToCustom: false)
+            } else if manualOverrideActive {
+                restoreHeldTargets()
+            } else if mode != .auto {
+                applyCurrentMode()
+            }
+        } else if mode == .custom && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > 6.0 {
             applyCurveSpeed(points: customCurve, useHysteresis: true)
         } else if mode == .silent && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > 6.0 {
             applyCurveSpeed(points: ThermalCurve.silentPoints, useHysteresis: true)
@@ -706,7 +750,7 @@ public final class FanController {
             fans[idx].isManual = true
             if case .liveSMC = hardwareStatus {
                 let previous = lastWrittenTargets[fans[idx].id] ?? 0
-                if abs(previous - target) >= 120 {
+                if !useHysteresis || abs(previous - target) >= 120 {
                     writeHardwareTarget(fanID: fans[idx].id, rpm: target)
                 }
             }
