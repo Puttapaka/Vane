@@ -54,7 +54,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     func updateTitle() {
         guard let button = statusItem.button else { return }
         let rpm = Int(controller.primaryRPM.rounded())
-        let tempText = controller.temperatureUnit.format(controller.primaryTemperature, decimals: 0)
+        let tempText = controller.temperatureText
         let nextTitle: String
         switch controller.menuBarStyle {
         case .both:
@@ -72,37 +72,41 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             button.title = nextTitle
         }
 
-        // The icon is a small vent: its vanes open with fan speed, and it is solid while Vane is in control.
+        // Air passing a part: more lines as the fan speeds up, and a solid part while Vane is in control.
         let fraction = controller.fans.first?.currentFraction ?? 0
         let isControlled = controller.mode != .auto || controller.cooldownSecondsRemaining > 0
         let state = Int((fraction * 4).rounded()) + (isControlled ? 10 : 0)
         if state != lastIconState {
             lastIconState = state
-            button.image = Self.ventIcon(openness: CGFloat(fraction * 4).rounded() / 4, solid: isControlled)
+            button.image = Self.flowIcon(openness: CGFloat(fraction * 4).rounded() / 4, solid: isControlled)
         }
     }
 
-    static func ventIcon(openness: CGFloat, solid: Bool) -> NSImage {
+    static func flowIcon(openness: CGFloat, solid: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { _ in
-            let frame = NSRect(x: 1.75, y: 1.75, width: 14.5, height: 12.5)
-            let body = NSBezierPath(roundedRect: frame, xRadius: 3.25, yRadius: 3.25)
-            body.lineWidth = 1.5
             NSColor.black.set()
-            body.stroke()
-            if solid {
-                body.fill()
-                NSGraphicsContext.current?.compositingOperation = .destinationOut
+            let part = NSBezierPath(ovalIn: NSRect(x: 6.7, y: 5.7, width: 4.6, height: 4.6))
+            part.lineWidth = 1.4
+            if solid { part.fill() }
+            part.stroke()
+
+            let air = NSBezierPath()
+            air.lineWidth = 1.3
+            air.lineCapStyle = .round
+            // Distance from the middle at the edges, and where the line passes the part.
+            let lines: [(edge: CGFloat, middle: CGFloat)] = openness >= 0.25 ? [(3.6, 4.9), (6.5, 7.3)] : [(3.6, 4.9)]
+            for line in lines {
+                for side in [-1, 1] as [CGFloat] {
+                    let edge = 8 + side * line.edge, middle = 8 + side * line.middle
+                    air.move(to: NSPoint(x: 0.8, y: edge))
+                    air.curve(to: NSPoint(x: 9, y: middle), controlPoint1: NSPoint(x: 4.6, y: edge), controlPoint2: NSPoint(x: 5.2, y: middle))
+                    air.curve(to: NSPoint(x: 17.2, y: edge), controlPoint1: NSPoint(x: 12.8, y: middle), controlPoint2: NSPoint(x: 13.4, y: edge))
+                }
             }
-            // Vanes lean further as they open.
-            let lean = 0.4 + openness * 2.6
-            let vanes = NSBezierPath()
-            vanes.lineWidth = 1.4
-            vanes.lineCapStyle = .round
-            for x in [5.4, 9.0, 12.6] as [CGFloat] {
-                vanes.move(to: NSPoint(x: x - lean / 2, y: 4.9))
-                vanes.line(to: NSPoint(x: x + lean / 2, y: 11.1))
-            }
-            vanes.stroke()
+            // The line that meets the part head on.
+            air.move(to: NSPoint(x: 0.8, y: 8)); air.line(to: NSPoint(x: 3.9, y: 8))
+            air.move(to: NSPoint(x: 14.1, y: 8)); air.line(to: NSPoint(x: 17.2, y: 8))
+            air.stroke()
             return true
         }
         image.isTemplate = true

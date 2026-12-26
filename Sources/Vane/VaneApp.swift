@@ -63,7 +63,8 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
+        // `flag` is also true when only Settings is open, so ask about the main window itself.
+        if mainWindow?.isVisible != true {
             showMainWindow()
         }
         return true
@@ -103,7 +104,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.setContentSize(NSSize(width: 800, height: 700))
+        window.setContentSize(NSSize(width: 820, height: 720))
         window.minSize = NSSize(width: 740, height: 664)
         window.center()
         window.setFrameAutosaveName("VaneMainWindow")
@@ -116,6 +117,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if mainWindow == nil {
             createMainWindow()
         }
+        if mainWindow?.isMiniaturized == true { mainWindow?.deminiaturize(nil) }
         mainWindow?.makeKeyAndOrderFront(nil)
         controller.setWindowVisible(true)
         NSApp.activate(ignoringOtherApps: true)

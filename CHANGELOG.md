@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0
+
+A new design. Vane now shows the air moving through your Mac.
+
+- See a logic board with its chips, memory, circuits and battery. Air flows around each part, through the heat sink fins and between the battery cells, and takes on their heat as it passes.
+- Drag the intake to set the speed. The stream widens as the fan catches up.
+- The air is soft, lit and layered, like real air. It drifts when the fan is slow and races when it is fast.
+- When the fan is off, warm air rises from the hottest parts.
+- The last 90 seconds is one ribbon: thicker is faster, warmer colour is hotter.
+- New menu bar panel, Settings, app icon and menu bar icon.
+- Turn off **Show air moving** in Settings if you prefer a still picture.
+
+## 1.0.1
+
+- If Vane can't read your Mac's temperatures, it now says so and leaves the fan to macOS. Before, it could act on a made-up or old temperature.
+- On Macs with two fans, holding one by hand no longer stops the other from following your curve.
+- If you cancel the password request, Vane goes back to Auto and only asks again when you choose a mode.
+- Removing fan access hands the fan back to macOS first.
+- Vane stays responsive while the password window is open.
+- Scrolling over the vent no longer changes the speed. Hold Option and scroll for small steps.
+- Settings now offers an update when the installed fan helper is out of date.
+- The history shows the full 90 seconds, and the Dock icon always brings back the main window.
+
 ## 1.0.0
 
 The first public release, free and open source, by [Puttapaka](https://github.com/Puttapaka).

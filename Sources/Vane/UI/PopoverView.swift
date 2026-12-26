@@ -5,13 +5,13 @@
 import SwiftUI
 import VaneCore
 
-/// Menu bar panel: the same readouts, vent and keys at a smaller size.
+/// Menu bar panel: the same tunnel and modes at a smaller size.
 struct PopoverView: View {
     let controller: FanController
     let onOpenMainWindow: () -> Void
     let onQuit: () -> Void
 
-    static let size = CGSize(width: 324, height: 244)
+    static let size = CGSize(width: 340, height: 300)
 
     @State private var draftRPM: Double?
 
@@ -21,21 +21,12 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             Readouts(controller: controller, draftRPM: draftRPM, compact: true)
                 .padding(.horizontal, 18)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
 
-            if let fan = controller.fans.first {
-                VentView(
-                    fan: fan,
-                    isControlled: controller.mode != .auto || cooling,
-                    celsius: controller.primaryTemperature,
-                    vanePitch: 9,
-                    draftRPM: $draftRPM,
-                    onCommit: { controller.setTargetRPM($0, forFan: nil) }
-                )
-            }
+            TunnelView(controller: controller, compact: true, draftRPM: $draftRPM)
 
-            KeyRow(controller: controller, compact: true)
+            ModeBar(controller: controller, compact: true)
 
             HStack(spacing: 16) {
                 Button(cooling ? "Stop cooling, \(controller.cooldownSecondsRemaining) s" : "Cool down for 60 s") {

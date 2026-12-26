@@ -1,7 +1,7 @@
 # ADR-003: The vent interface
 
 ## Status
-Accepted. Supersedes ADR-002.
+Superseded by [ADR-004](ADR-004-wind-tunnel-interface.md). Supersedes ADR-002.
 
 ## Date
 2026-12-21

@@ -7,7 +7,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-// App icon: the vent from the main window, half open with warm light behind it (AppIcon.icns).
+// App icon: air bending around a hot part, as in the main window (AppIcon.icns).
 let args = CommandLine.arguments
 let outputPath = args.count > 1 ? args[1] : "build/AppIcon.icns"
 let outputURL = URL(fileURLWithPath: outputPath)
@@ -31,99 +31,70 @@ func renderIconImage(size: Int) -> CGImage? {
     let corner = rect.width * 0.225
     let bgPath = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
 
-    func gray(_ v: CGFloat, _ a: CGFloat = 1) -> CGColor { CGColor(red: v, green: v, blue: v * 1.01, alpha: a) }
-    func gradient(_ colors: [CGColor], _ stops: [CGFloat]) -> CGGradient {
-        CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: stops)!
+    typealias RGB = (CGFloat, CGFloat, CGFloat)
+    func color(_ c: RGB, _ alpha: CGFloat = 1) -> CGColor { CGColor(red: c.0, green: c.1, blue: c.2, alpha: alpha) }
+    func blend(_ a: RGB, _ b: RGB, _ t: CGFloat) -> RGB { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t) }
+    let slate: RGB = (0.42, 0.55, 0.61), sea: RGB = (0.27, 0.62, 0.65), amber: RGB = (0.95, 0.62, 0.24), ember: RGB = (0.90, 0.36, 0.15)
+    // warmth 0...1: slate, sea, amber, ember
+    func heat(_ w: CGFloat) -> RGB {
+        w < 0.35 ? blend(slate, sea, w / 0.35) : w < 0.7 ? blend(sea, amber, (w - 0.35) / 0.35) : blend(amber, ember, min(1, (w - 0.7) / 0.3))
     }
 
-    // Aluminium body
     ctx.saveGState()
     ctx.addPath(bgPath)
     ctx.clip()
     ctx.drawLinearGradient(
-        gradient([gray(0.95), gray(0.76)], [0, 1]),
+        CGGradient(colorsSpace: cs, colors: [color((0.99, 1, 1)), color((0.84, 0.89, 0.91))] as CFArray, locations: [0, 1])!,
         start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: 0, y: rect.minY), options: []
     )
-    ctx.restoreGState()
 
-    // Duct opening
-    let duct = rect.insetBy(dx: rect.width * 0.13, dy: rect.width * 0.13)
-    let ductPath = CGPath(roundedRect: duct, cornerWidth: rect.width * 0.11, cornerHeight: rect.width * 0.11, transform: nil)
-    ctx.saveGState()
-    ctx.addPath(ductPath)
-    ctx.clip()
-    ctx.setFillColor(CGColor(red: 0.05, green: 0.045, blue: 0.045, alpha: 1))
-    ctx.fill(duct)
-
-    // Warm light behind the vanes, fading to the closed side
-    ctx.drawLinearGradient(
-        gradient([
-            CGColor(red: 0.42, green: 0.13, blue: 0.07, alpha: 1),
-            CGColor(red: 0.95, green: 0.48, blue: 0.20, alpha: 1),
-            CGColor(red: 1.00, green: 0.76, blue: 0.48, alpha: 1),
-            CGColor(red: 0.93, green: 0.42, blue: 0.17, alpha: 1),
-            CGColor(red: 0.55, green: 0.17, blue: 0.08, alpha: 1)
-        ], [0, 0.36, 0.60, 0.80, 1]),
-        start: CGPoint(x: 0, y: duct.maxY), end: CGPoint(x: 0, y: duct.minY), options: []
-    )
-    ctx.drawLinearGradient(
-        gradient([gray(0, 0), gray(0, 0), gray(0, 0.75)], [0, 0.35, 1]),
-        start: CGPoint(x: duct.minX, y: 0), end: CGPoint(x: duct.maxX, y: 0), options: []
-    )
-
-    // Fewer, wider vanes at small sizes so each one stays legible.
-    let count = size <= 32 ? 5 : 7
-    let cell = duct.width / CGFloat(count)
-    for i in 0..<count {
-        let t = CGFloat(i) / CGFloat(count - 1)
-        let open = max(0, min(1, (0.80 - t) / 0.55))
-        let x = duct.minX + CGFloat(i) * cell
-
-        // Vane
-        let width = cell * (0.93 - 0.60 * open)
-        let left = x + (cell - width) / 2
-        let tilt = duct.height * 0.035 * open
-        let face = CGMutablePath()
-        face.move(to: CGPoint(x: left, y: duct.minY + tilt))
-        face.addLine(to: CGPoint(x: left + width, y: duct.minY - tilt))
-        face.addLine(to: CGPoint(x: left + width, y: duct.maxY + tilt))
-        face.addLine(to: CGPoint(x: left, y: duct.maxY - tilt))
-        face.closeSubpath()
-        // Shadow thrown into the duct behind the vane
-        ctx.saveGState()
-        ctx.clip(to: CGRect(x: left + width, y: duct.minY, width: cell * 0.45, height: duct.height))
-        ctx.drawLinearGradient(
-            gradient([gray(0, 0.60 * open), gray(0, 0)], [0, 1]),
-            start: CGPoint(x: left + width, y: 0), end: CGPoint(x: left + width + cell * 0.45, y: 0), options: []
-        )
-        ctx.restoreGState()
-        ctx.saveGState()
-        ctx.addPath(face)
-        ctx.clip()
-        let tone = 0.90 - 0.30 * open
-        ctx.drawLinearGradient(
-            gradient([gray(min(1, tone * 1.1)), gray(tone * 0.62)], [0, 1]),
-            start: CGPoint(x: left, y: 0), end: CGPoint(x: left + width, y: 0), options: []
-        )
-        ctx.setFillColor(gray(1, 0.85))
-        ctx.fill(CGRect(x: left, y: duct.minY, width: max(0.5, s * 0.004), height: duct.height))
-        ctx.restoreGState()
+    // Fewer, thicker lines at small sizes so the bend stays legible.
+    let center = CGPoint(x: rect.minX + rect.width * 0.47, y: rect.midY)
+    let radius = rect.width * (size <= 32 ? 0.21 : 0.20)
+    let count = size <= 32 ? 6 : size <= 64 ? 10 : 16
+    let weight = rect.width * (size <= 32 ? 0.050 : size <= 64 ? 0.030 : 0.019)
+    let wall = (radius + weight * 1.7) * (radius + weight * 1.7)
+    ctx.setLineWidth(weight)
+    ctx.setLineCap(.round)
+    let step = rect.width / 150
+    for index in 0..<count {
+        var point = CGPoint(x: rect.minX - step, y: rect.minY + rect.height * (CGFloat(index) + 0.5) / CGFloat(count))
+        var warmth: CGFloat = 0
+        while point.x < rect.maxX + step {
+            let dx = point.x - center.x, dy = point.y - center.y
+            let squared = max(dx * dx + dy * dy, wall)
+            let u = 1 - wall * (dx * dx - dy * dy) / (squared * squared)
+            let v = -2 * wall * dx * dy / (squared * squared)
+            let length = max(0.05, (u * u + v * v).squareRoot())
+            let next = CGPoint(x: point.x + u / length * step, y: point.y + v / length * step)
+            let closeness = max(0, 1 - (squared.squareRoot() - radius) / (rect.width * 0.24))
+            warmth = min(1, warmth + closeness * closeness * 0.035)
+            ctx.setStrokeColor(color(heat(warmth)))
+            ctx.move(to: point)
+            ctx.addLine(to: next)
+            ctx.strokePath()
+            point = next
+        }
     }
 
-    // Shadow the body casts into the duct
-    ctx.drawLinearGradient(
-        gradient([gray(0, 0.55), gray(0, 0)], [0, 1]),
-        start: CGPoint(x: 0, y: duct.maxY), end: CGPoint(x: 0, y: duct.maxY - duct.height * 0.12), options: []
-    )
+    // The part
+    let disc = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.03, color: color((0.08, 0.16, 0.20), 0.35))
+    ctx.setFillColor(color(ember))
+    ctx.fillEllipse(in: disc)
+    ctx.setShadow(offset: .zero, blur: 0, color: nil)
+    if size > 32 {
+        ctx.setStrokeColor(color((1, 1, 1), 0.55))
+        ctx.setLineWidth(rect.width * 0.010)
+        ctx.strokeEllipse(in: disc.insetBy(dx: rect.width * 0.022, dy: rect.width * 0.022))
+    }
     ctx.restoreGState()
 
-    // Light catching the lower lip of the opening
-    ctx.saveGState()
-    ctx.addPath(ductPath)
-    ctx.setStrokeColor(gray(1, 0.55))
+    // Hairline edge, so the pale icon holds its shape on white.
+    ctx.addPath(bgPath)
+    ctx.setStrokeColor(color((0.10, 0.18, 0.22), 0.16))
     ctx.setLineWidth(max(0.5, s * 0.004))
     ctx.strokePath()
-    ctx.restoreGState()
 
     return ctx.makeImage()
 }

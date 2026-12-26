@@ -32,7 +32,7 @@ Move `build/Vane.app` to `/Applications/Vane.app`, then enable **Open at login**
 |---------|-------------|
 | `./scripts/build_app.sh` | Builds release `Vane` + `vane-smc-helper`, generates `AppIcon.icns`, assembles and ad-hoc signs `build/Vane.app` |
 | `./scripts/package_release.sh` | Builds and packs `build/Vane-<version>.zip` with its SHA-256 |
-| `swift test --scratch-path .build` | Runs `VaneCoreTests` unit test suite (9 tests) |
+| `swift test --scratch-path .build` | Runs unit test suite (29 tests) |
 | `killall Vane 2>/dev/null \|\| true; open "build/Vane.app"` | Restarts the running app |
 | `VANE_PREVIEW=1 .build/debug/Vane` | Runs with simulated fans (`1` or `2`) and never touches hardware. Add `VANE_PREVIEW_HEAT=26` to raise temperatures |
 | `swift scripts/generate_icon.swift build/AppIcon.icns` | Regenerates only the app icon via `ImageIO` |
@@ -65,6 +65,7 @@ Sources/
     VaneApp.swift                      AppKit delegate, window lifecycle, menu shortcuts, wake observer
     Core/
       Models.swift                     Value types, enums, RingBuffer, TemperatureUnit, MenuBarStyle
+      Airflow.swift                    Works out where air goes and how warm it gets
       ThermalCurve.swift               Piecewise-linear curve presets and evaluator
       FanController.swift              Adaptive polling, serial write queue, cooldown, safety, prefs
     SMC/
@@ -73,31 +74,34 @@ Sources/
     MenuBar/
       StatusBarController.swift        NSStatusItem + fixed-size NSPopover controller
     UI/
-      Theme.swift                      Surface colours, Heat colour scale, motion, seams, scroll listener
-      VentView.swift                   Vane bank drawing and speed control
-      Recess.swift                     Shared opening in the metal, and the light drawn inside it
-      KeyRow.swift                     Mode and cool-down keys
-      SensorColumns.swift              Lit temperature columns
-      Readouts.swift                   Speed and temperature readouts
+      Theme.swift                      Surface colours, Heat colour scale, type, scroll listener
+      TunnelView.swift                 The tunnel: parts, intake control and air drawing
+      ModeBar.swift                    Modes and cool down
+      Readouts.swift                   Fan speed and status
+      HistoryRibbon.swift              Last 90 seconds as a ribbon
+      CurveEditorView.swift            4-point response curve editor
+      AirView.swift                    Draws the moving air with Metal
+      BoardView.swift                  Board layout, circuits, chips, fins and battery cells
+      CurveMenu.swift                  In-window menu for the temperature the curve follows
       MainWindowView.swift             Main window layout
       PopoverView.swift                Menu bar panel
-      HistoryChartView.swift           Last 90 seconds of temperature and fan speed
-      CurveEditorView.swift            4-point response curve editor
-      CurveMenu.swift                  In-window menu for the temperature the curve follows
       SettingsView.swift               Settings window
+      Credit.swift                     Author credit and About panel
 Tests/VaneTests/VaneCoreTests.swift    Unit tests for RingBuffer, curve, clamping, units, SMC layout/decode
 docs/
   decisions/
     ADR-001-smc-and-one-time-helper.md
     ADR-002-liquid-glass-tachometer-and-motion.md   (superseded)
-    ADR-003-vent-interface.md
+    ADR-003-vent-interface.md                       (superseded)
+    ADR-004-wind-tunnel-interface.md
 ```
 
 ## Documentation & Decisions
 
 - [ADR-001: Direct AppleSMC and one-time scoped helper](decisions/ADR-001-smc-and-one-time-helper.md)
 - [ADR-002: Native Liquid Glass tachometer and motion system](decisions/ADR-002-liquid-glass-tachometer-and-motion.md) (superseded)
-- [ADR-003: The vent interface](decisions/ADR-003-vent-interface.md)
+- [ADR-003: The vent interface](decisions/ADR-003-vent-interface.md) (superseded)
+- [ADR-004: The wind tunnel interface](decisions/ADR-004-wind-tunnel-interface.md)
 
 ## Requirements
 
@@ -110,8 +114,12 @@ docs/
 - **Apple Silicon uses `F{i}md`** for fan mode; Intel uses `F{i}Md`. Writing the wrong one fails silently.
 - **Never write to the fan from the main thread.** Go through `writeQueue` in `FanController`.
 - **The helper runs as root.** Keep it tiny, validate every argument, and never write a speed outside the hardware's own range.
-- **Rebuilding does not replace an installed helper.** After changing `Sources/VaneHelper`, remove fan access in Settings and allow it again.
-- **Colour means temperature.** Read [ADR-003](decisions/ADR-003-vent-interface.md) before changing the interface.
+- **Rebuilding does not replace an installed helper.** After changing `Sources/VaneHelper`, open Settings and click **Update** next to fan access.
+- **Only a user action may ask for a password.** Automatic writes fail with `accessNeeded` instead.
+- **Never decide anything from a temperature unless `hasTemperatures` is true.**
+- **Test control logic with `FakeMac`** in `FanControlTests.swift`, which stands in for the fans, sensors and password prompt.
+- **Measure before adding motion, blur or shadows.** They can cost more than everything else in the window.
+- **Colour means temperature.** Read [ADR-004](decisions/ADR-004-wind-tunnel-interface.md) before changing the interface.
 
 ## Publishing a release
 

@@ -4,21 +4,77 @@
 
 import Foundation
 
+/// What the controller needs from the fan and sensor hardware. Tests supply their own.
+protocol FanHardware {
+    func open() throws
+    func close()
+    func readFans() -> [FanState]
+    func readThermalSensors() -> [ThermalSensor]
+}
+
+extension SMCClient: FanHardware {}
+
+/// What the controller needs in order to change fan speed. Called only from the serial write queue,
+/// except for the properties and `stopAsking`.
+protocol FanWriting: Sendable {
+    var isPasswordlessInstalled: Bool { get }
+    var isHelperOutdated: Bool { get }
+    /// `mayAsk` allows a password prompt. Only pass true for something the user just did.
+    func setManualRPM(fanIndex: Int, rpm: Double, mayAsk: Bool) throws
+    func setAuto(fanIndex: Int) throws
+    func installPasswordlessHelper() throws
+    func uninstallPasswordlessHelper(handingBack fanIndexes: [Int]) throws
+    /// Closes an open password prompt and refuses new ones, so quitting never waits on one.
+    func stopAsking()
+}
+
+/// The password prompt that is currently open, if any.
+private final class AdminPrompt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var stopped = false
+
+    func run(_ process: Process) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return false }
+        try process.run()
+        self.process = process
+        return true
+    }
+
+    func finish() {
+        lock.lock()
+        process = nil
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        process?.terminate()
+        lock.unlock()
+    }
+}
+
 /// Invokes the bundled `vane-smc-helper` safely.
 /// Automatically performs a **single one-time install** the very first time a user
 /// changes fan speed on a new Mac, placing a root-owned helper at
 /// `/Library/Application Support/Vane/vane-smc-helper` with a `visudo`-validated
 /// scoped sudoers entry. After that single prompt, every speed/mode change runs
 /// instantaneously via `sudo -n` with zero prompts and zero background daemons.
-public struct PrivilegedWriter: Sendable {
+public struct PrivilegedWriter: FanWriting {
     public static let installedHelperPath = "/Library/Application Support/Vane/vane-smc-helper"
     public static let sudoersPath = "/etc/sudoers.d/vane-smc-helper"
+
+    private let prompt = AdminPrompt()
 
     public init() {}
 
     public enum WriteError: Error, LocalizedError, Sendable {
         case helperNotFound
         case authorizationCancelled
+        case accessNeeded
         case executionFailed(String)
 
         public var errorDescription: String? {
@@ -26,7 +82,9 @@ public struct PrivilegedWriter: Sendable {
             case .helperNotFound:
                 "SMC helper binary is missing from the app bundle."
             case .authorizationCancelled:
-                "Administrator authorization was cancelled."
+                "Fan access wasn’t allowed, so macOS still controls the fan."
+            case .accessNeeded:
+                "Vane needs fan access to change the speed. Choose a mode again to allow it."
             case .executionFailed(let message):
                 message
             }
@@ -38,6 +96,16 @@ public struct PrivilegedWriter: Sendable {
         let fm = FileManager.default
         return fm.isExecutableFile(atPath: Self.installedHelperPath)
             && fm.fileExists(atPath: Self.sudoersPath)
+    }
+
+    /// True when the installed helper is not the one that came with this copy of Vane.
+    public var isHelperOutdated: Bool {
+        guard isPasswordlessInstalled, let bundled = bundledHelperURL() else { return false }
+        return !FileManager.default.contentsEqual(atPath: bundled.path, andPath: Self.installedHelperPath)
+    }
+
+    public func stopAsking() {
+        prompt.stop()
     }
 
     public func helperURL() -> URL? {
@@ -95,27 +163,34 @@ public struct PrivilegedWriter: Sendable {
         try runWithAdminPrompt(shellCommand: Self.installScript(bundledPath: bundled.path))
     }
 
-    /// Removes the root-owned helper and its sudoers rule cleanly.
-    public func uninstallPasswordlessHelper() throws {
+    /// Hands the fans back to macOS, then removes the helper and its sudoers rule.
+    /// Both happen under one prompt: cancelling it changes nothing, and nothing is left holding the fan.
+    public func uninstallPasswordlessHelper(handingBack fanIndexes: [Int]) throws {
+        try runWithAdminPrompt(shellCommand: Self.uninstallScript(handingBack: fanIndexes))
+    }
+
+    static func uninstallScript(handingBack fanIndexes: [Int]) -> String {
         let installDir = "/Library/Application Support/Vane"
-        let shellSteps = [
+        let handBack = fanIndexes.map { "\(shellEscape(installedHelperPath)) auto \($0)" }
+        return (handBack + [
             "rm -f \(Self.shellEscape(Self.sudoersPath))",
             "rm -f \(Self.shellEscape(Self.installedHelperPath))",
             "rmdir \(Self.shellEscape(installDir)) 2>/dev/null || true"
-        ].joined(separator: "; ")
-        try runWithAdminPrompt(shellCommand: shellSteps)
+        ]).joined(separator: "; ")
     }
 
-    public func setManualRPM(fanIndex: Int, rpm: Double) throws {
+    public func setManualRPM(fanIndex: Int, rpm: Double, mayAsk: Bool) throws {
         let rounded = Int(rpm.rounded())
-        try runHelper(arguments: ["set", "\(fanIndex)", "\(rounded)"])
+        try runHelper(arguments: ["set", "\(fanIndex)", "\(rounded)"], mayAsk: mayAsk)
     }
 
     public func setAuto(fanIndex: Int) throws {
-        try runHelper(arguments: ["auto", "\(fanIndex)"])
+        // Without the helper Vane cannot be holding the fan, so there is nothing to undo or ask for.
+        guard geteuid() == 0 || isPasswordlessInstalled else { return }
+        try runHelper(arguments: ["auto", "\(fanIndex)"], mayAsk: false)
     }
 
-    private func runHelper(arguments: [String]) throws {
+    private func runHelper(arguments: [String], mayAsk: Bool) throws {
         // 1. Already root
         if geteuid() == 0, let helper = helperURL() {
             try execDirect(executable: helper.path, arguments: arguments)
@@ -144,6 +219,7 @@ public struct PrivilegedWriter: Sendable {
 
         // 3. First time ever (or sudoers missing): install helper AND run this fan command
         // in ONE single administrator prompt so the user is never asked again.
+        guard mayAsk else { throw WriteError.accessNeeded }
         guard let bundled = bundledHelperURL() else {
             throw WriteError.helperNotFound
         }
@@ -176,8 +252,9 @@ public struct PrivilegedWriter: Sendable {
         process.arguments = ["-e", scriptSource]
         let errPipe = Pipe()
         process.standardError = errPipe
-        try process.run()
+        guard try prompt.run(process) else { throw WriteError.authorizationCancelled }
         process.waitUntilExit()
+        prompt.finish()
 
         if process.terminationStatus != 0 {
             let errData = errPipe.fileHandleForReading.readDataToEndOfFile()

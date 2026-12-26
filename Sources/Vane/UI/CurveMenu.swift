@@ -31,12 +31,12 @@ struct CurveMenu: View {
                 } label: {
                     HStack(spacing: 9) {
                         Capsule()
-                            .fill(selected ? Heat.mark(celsius(of: source)) : .clear)
+                            .fill(selected ? Heat.color(celsius(of: source)) : .clear)
                             .frame(width: 3, height: 13)
                         Text(source == .peak ? "Hottest part" : source.title)
-                            .fontWeight(selected ? .semibold : .regular)
+                            .fontWeight(selected ? .bold : .medium)
                         Spacer()
-                        Text(controller.temperatureUnit.format(celsius(of: source), decimals: 0))
+                        Text(controller.hasTemperatures ? controller.temperatureUnit.format(celsius(of: source), decimals: 0) : "–")
                             .monospacedDigit()
                             .foregroundStyle(Skin.inkSecondary)
                     }
@@ -44,7 +44,7 @@ struct CurveMenu: View {
                 .buttonStyle(MenuRowStyle())
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Seam().padding(.vertical, 4)
+            Skin.line.frame(height: 1).padding(.vertical, 5)
             Button {
                 controller.resetCurveToDefault()
                 onClose()
@@ -55,12 +55,9 @@ struct CurveMenu: View {
         }
         .padding(6)
         .frame(width: Self.size.width, height: Self.size.height)
-        .background(LinearGradient(colors: [Skin.keyTop, Skin.keyBottom], startPoint: .top, endPoint: .bottom), in: plate)
-        .overlay(plate.strokeBorder(
-            LinearGradient(colors: [.white.opacity(0.35), .black.opacity(0.35)], startPoint: .top, endPoint: .bottom),
-            lineWidth: 1
-        ))
-        .shadow(color: .black.opacity(0.55), radius: 12, y: 6)
+        .background(Skin.tunnel, in: plate)
+        .overlay(plate.strokeBorder(Skin.line, lineWidth: 1))
+        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
         .background {
             Button("Close", action: onClose)
                 .keyboardShortcut(.cancelAction)
@@ -81,12 +78,12 @@ private struct MenuRowStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12.5))
+            .font(.vane(13))
             .foregroundStyle(Skin.ink)
             .padding(.horizontal, 8)
             .frame(height: 26)
             .background(
-                Skin.sunk.opacity(configuration.isPressed ? 1 : (hovering ? 0.65 : 0)),
+                Skin.line.opacity(configuration.isPressed ? 0.8 : (hovering ? 0.45 : 0)),
                 in: RoundedRectangle(cornerRadius: 5, style: .continuous)
             )
             .contentShape(Rectangle())

@@ -20,11 +20,7 @@ struct MainWindowView: View {
         var title: String { self == .history ? "Last 90 seconds" : "Fan curve" }
     }
 
-    private let margin: CGFloat = 24
-    private let deck = DeckMetrics()
-    private var isControlled: Bool {
-        controller.mode != .auto || controller.cooldownSecondsRemaining > 0
-    }
+    private let margin: CGFloat = 28
 
     var body: some View {
         VStack(spacing: 0) {
@@ -32,26 +28,21 @@ struct MainWindowView: View {
 
             Readouts(controller: controller, draftRPM: draftRPM)
                 .padding(.horizontal, margin)
-                .padding(.top, 18)
-                .padding(.bottom, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
 
-            vents
+            TunnelView(controller: controller, draftRPM: $draftRPM)
+                .frame(minHeight: 260)
 
-            KeyRow(controller: controller)
+            detailPane
 
-            // Two openings side by side; the gap between them is the metal body.
-            HStack(spacing: 8) {
-                SensorColumns(sensors: controller.sensors, unit: controller.temperatureUnit, deck: deck)
-                    .frame(width: 262)
-                detailPane
-            }
+            ModeBar(controller: controller)
 
             if let notice {
-                Seam()
                 noticeBar(notice)
             }
         }
-        .frame(minWidth: 740, idealWidth: 800, maxWidth: .infinity, minHeight: 664, idealHeight: 700, maxHeight: .infinity)
+        .frame(minWidth: 740, idealWidth: 820, maxWidth: .infinity, minHeight: 664, idealHeight: 720, maxHeight: .infinity)
         .background(Skin.body)
         .overlayPreferenceValue(CurveMenuAnchor.self) { anchor in
             if showingCurveMenu, let anchor {
@@ -94,75 +85,24 @@ struct MainWindowView: View {
         .frame(height: 28)
     }
 
-    // MARK: - Vents
-
-    private var vents: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(controller.fans.enumerated()), id: \.element.id) { index, fan in
-                VentView(
-                    fan: fan,
-                    isControlled: isControlled,
-                    celsius: controller.primaryTemperature,
-                    draftRPM: $draftRPM,
-                    onCommit: { controller.setTargetRPM($0, forFan: index) }
-                )
-                .frame(minHeight: controller.fans.count > 1 ? 62 : 150)
-
-                speedMarks(for: fan, index: index)
-            }
-        }
-    }
-
-    /// The ends and middle of the range. Each is also a shortcut to that speed.
-    private func speedMarks(for fan: FanState, index: Int) -> some View {
-        HStack {
-            speedMark(fan, index: index, fraction: 0)
-            Spacer()
-            if controller.fans.count > 1 {
-                Text("\(fan.label), \(rpmText(fan.currentRPM)) rpm")
-                    .font(.system(size: 12, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Skin.ink)
-            } else {
-                speedMark(fan, index: index, fraction: 0.5)
-            }
-            Spacer()
-            speedMark(fan, index: index, fraction: 1)
-        }
-        .padding(.horizontal, margin)
-        .frame(height: 32)
-    }
-
-    private func speedMark(_ fan: FanState, index: Int, fraction: Double) -> some View {
-        let rpm = fan.rpm(forFraction: fraction)
-        return Button(rpmText(rpm)) {
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
-            controller.setTargetRPM(rpm, forFan: index)
-        }
-        .buttonStyle(QuietButtonStyle())
-        .monospacedDigit()
-        .accessibilityLabel("Hold \(fan.label) at \(rpmText(rpm)) rpm")
-        .help("Hold at \(rpmText(rpm)) rpm")
-    }
-
     // MARK: - History and curve
 
     private var detailPane: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 18) {
                 ForEach(Pane.allCases, id: \.self) { item in
                     Button(item.title) {
                         pane = item
                         showingCurveMenu = false
                     }
-                        .buttonStyle(QuietButtonStyle(prominent: pane == item))
-                        .accessibilityAddTraits(pane == item ? .isSelected : [])
+                    .buttonStyle(QuietButtonStyle(prominent: pane == item))
+                    .accessibilityAddTraits(pane == item ? .isSelected : [])
                 }
                 Spacer()
                 if pane == .history {
                     if let inspected {
                         Text("\(controller.temperatureUnit.format(inspected.maxTemp)) at \(rpmText(inspected.averageRPM)) rpm")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.vane(13, .semibold))
                             .monospacedDigit()
                             .foregroundStyle(Skin.ink)
                     }
@@ -170,34 +110,34 @@ struct MainWindowView: View {
                     curveControls
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, margin)
-            .frame(height: deck.header)
+            .frame(height: 28)
 
             switch pane {
             case .history:
-                HistoryChartView(
+                HistoryRibbon(
                     samples: controller.history,
-                    unit: controller.temperatureUnit,
                     maxRPM: controller.fans.map(\.maxRPM).max() ?? 6000,
-                    deck: deck,
                     inspected: $inspected
                 )
+                .frame(height: 92)
             case .curve:
                 CurveEditorView(
                     points: controller.customCurve,
-                    currentTemperature: controller.curveControlTemperature,
+                    currentTemperature: controller.hasTemperatures ? controller.curveControlTemperature : nil,
                     unit: controller.temperatureUnit,
-                    deck: deck,
                     onUpdate: { controller.updateCurvePoint(id: $0, temperature: $1, fanFraction: $2) }
                 )
+                .frame(height: 92)
             }
         }
+        .padding(.horizontal, margin)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
     }
 
     @ViewBuilder
     private var curveControls: some View {
-        if controller.mode != .custom || controller.isHoldingSpeed {
+        if controller.canUse(.custom), controller.mode != .custom || controller.isHoldingSpeed {
             Button("Use curve") { controller.select(.custom) }
                 .buttonStyle(QuietButtonStyle(prominent: true))
                 .help("Let this curve set the fan speed")
@@ -231,6 +171,9 @@ struct MainWindowView: View {
         if controller.hardwareStatus.isSimulated {
             return ("info.circle", "No fan found on this Mac. These are sample readings.")
         }
+        if !controller.hasTemperatures {
+            return ("thermometer.medium.slash", "Vane can’t read this Mac’s temperatures. Silent, Custom and heat protection are off, so Auto is the safest choice.")
+        }
         if !controller.isPasswordlessEnabled {
             return ("lock", "macOS will ask for your password once, the first time you change the speed.")
         }
@@ -247,7 +190,7 @@ struct MainWindowView: View {
                 .lineLimit(2)
             Spacer(minLength: 0)
         }
-        .font(.system(size: 12))
+        .font(.vane(13))
         .padding(.horizontal, margin)
         .padding(.vertical, 10)
     }

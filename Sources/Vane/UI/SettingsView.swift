@@ -6,18 +6,19 @@ import SwiftUI
 import AppKit
 import VaneCore
 
-/// Settings, built from the same metal, channels and light as the main window.
+/// Settings, in the same colours and type as the main window.
 struct SettingsView: View {
     @Bindable var controller: FanController
 
-    private let margin: CGFloat = 24
+    private let margin: CGFloat = 28
+    @AppStorage("vane.movingAir") private var movingAir = true
     private var celsius: Double { controller.primaryTemperature }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center) {
                 Text("Settings")
-                    .font(.reading(26))
+                    .font(.vane(32))
                     .foregroundStyle(Skin.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -37,11 +38,11 @@ struct SettingsView: View {
                 detail: "At \(controller.temperatureUnit.format(92, decimals: 0)), if you’re in Silent or Custom",
                 isOn: $controller.autoSafetyOverride
             )
-            Seam()
+            Divider().overlay(Skin.line).padding(.horizontal, margin)
             row("On battery power", detail: "You can choose another mode until you reconnect power.", isOn: $controller.autoOnBattery)
-            Seam()
+            Divider().overlay(Skin.line).padding(.horizontal, margin)
             row("When Vane quits", isOn: $controller.restoreAutoOnQuit)
-            Seam()
+            Divider().overlay(Skin.line).padding(.horizontal, margin)
 
             heading("App")
                 .padding(.top, 10)
@@ -52,25 +53,27 @@ struct SettingsView: View {
                     set: { controller.toggleLaunchAtLogin($0) }
                 )
             )
-            Seam()
+            Divider().overlay(Skin.line).padding(.horizontal, margin)
             row("Hide the Dock icon", isOn: $controller.hideDockIcon)
+            Divider().overlay(Skin.line).padding(.horizontal, margin)
+            row("Show air moving", detail: "Only while you’re using the window", isOn: $movingAir)
 
             if !controller.hardwareStatus.isSimulated {
-                Seam()
+                Divider().overlay(Skin.line).padding(.horizontal, margin)
                 fanAccess
             }
 
             if let error = controller.lastErrorMessage {
-                Seam()
+                Divider().overlay(Skin.line).padding(.horizontal, margin)
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12))
+                    .font(.vane(12))
                     .foregroundStyle(Skin.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, margin)
                     .padding(.vertical, 12)
             }
 
-            Seam()
+            Divider().overlay(Skin.line).padding(.horizontal, margin)
             CreditFooter()
         }
         .padding(.bottom, 10)
@@ -81,7 +84,7 @@ struct SettingsView: View {
 
     private func heading(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 12))
+            .font(.vane(12))
             .foregroundStyle(Skin.inkSecondary)
             .padding(.horizontal, margin)
             .padding(.vertical, 8)
@@ -98,18 +101,14 @@ struct SettingsView: View {
                     controller.temperatureUnit = unit
                 } label: {
                     Text(unit.symbol)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Skin.ink)
-                        .frame(width: 46, height: 28)
+                        .font(.vane(13, .semibold))
+                        .frame(width: 44, height: 28)
                 }
-                .buttonStyle(KeyStyle(isDown: selected, celsius: celsius, compact: true))
+                .buttonStyle(ChipStyle(selected: selected))
                 .accessibilityLabel(unit == .celsius ? "Celsius" : "Fahrenheit")
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(5)
-        .background(Recess())
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     /// Each key shows what the menu bar will look like, with the current readings.
@@ -124,37 +123,41 @@ struct SettingsView: View {
                         menuBarPreview(style)
                             .frame(height: 18)
                         Text(caption(for: style))
-                            .font(.system(size: 11))
-                            .foregroundStyle(Skin.inkSecondary)
+                            .font(.vane(11))
+                            .foregroundStyle(selected ? Skin.onFrame : Skin.onFrameSecondary)
+                        Capsule()
+                            .fill(selected ? Heat.color(max(46, celsius)) : .clear)
+                            .frame(width: 22, height: 3)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(KeyStyle(isDown: selected, celsius: celsius, compact: false))
+                .buttonStyle(.plain)
                 .accessibilityLabel(style.title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 7)
-        .frame(height: 78)
-        .background(Recess())
-        .clipped()
+        .frame(height: 86)
+        .background(Skin.frame)
     }
 
     private func menuBarPreview(_ style: MenuBarStyle) -> some View {
         let speed = "\(Int(controller.primaryRPM.rounded()))"
-        let temperature = controller.temperatureUnit.format(celsius, decimals: 0)
+        let temperature = controller.temperatureText
         return HStack(spacing: 5) {
-            Image(nsImage: StatusBarController.ventIcon(
+            Image(nsImage: StatusBarController.flowIcon(
                 openness: CGFloat(controller.fans.first?.currentFraction ?? 0),
                 solid: controller.mode != .auto
             ))
             if style == .both || style == .rpmOnly { Text(speed) }
             if style == .both || style == .tempOnly { Text(temperature) }
         }
-        .font(.system(size: 12, weight: .medium))
+        .font(.vane(12, .semibold))
         .monospacedDigit()
-        .foregroundStyle(Skin.ink)
+        .foregroundStyle(Skin.onFrame)
         .lineLimit(1)
         .fixedSize()
     }
@@ -172,17 +175,17 @@ struct SettingsView: View {
 
     private func row(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) { rowLabel(title, detail: detail) }
-            .toggleStyle(MetalSwitchStyle(celsius: celsius, margin: margin))
+            .toggleStyle(HeatSwitchStyle(celsius: celsius, margin: margin))
     }
 
     private func rowLabel(_ title: String, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.vane(14, .semibold))
                 .foregroundStyle(Skin.ink)
             if let detail {
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(.vane(12))
                     .foregroundStyle(Skin.inkSecondary)
             }
         }
@@ -190,37 +193,45 @@ struct SettingsView: View {
 
     private var fanAccess: some View {
         let allowed = controller.isPasswordlessEnabled
-        return HStack {
+        let outdated = allowed && controller.isHelperOutdated
+        return HStack(spacing: 8) {
             rowLabel(
                 allowed ? "Fan access is on" : "Fan access is off",
-                detail: allowed ? "Speed changes don’t need your password" : "macOS will ask for your password once"
+                detail: controller.isChangingAccess
+                    ? "Waiting for your password"
+                    : outdated
+                        ? "An update is ready for the fan helper"
+                        : allowed ? "Speed changes don’t need your password" : "macOS will ask for your password once"
             )
             Spacer()
-            Button {
-                if allowed {
-                    controller.disablePasswordlessControl()
-                } else {
-                    controller.enablePasswordlessControl()
-                }
-            } label: {
-                Text(allowed ? "Remove" : "Allow")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Skin.ink)
-                    .frame(width: 76, height: 26)
+            if outdated {
+                accessKey("Update", label: "Update the fan helper", action: controller.enablePasswordlessControl)
             }
-            .buttonStyle(KeyStyle(isDown: false, celsius: celsius, compact: true))
-            .padding(5)
-            .background(Recess())
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .accessibilityLabel(allowed ? "Remove fan access" : "Allow fan access")
+            if allowed {
+                accessKey("Remove", label: "Remove fan access", action: controller.disablePasswordlessControl)
+            } else {
+                accessKey("Allow", label: "Allow fan access", action: controller.enablePasswordlessControl)
+            }
         }
         .padding(.horizontal, margin)
         .frame(minHeight: 60)
     }
+
+    private func accessKey(_ title: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.vane(12, .semibold))
+                .frame(width: 72, height: 28)
+        }
+        .buttonStyle(ChipStyle(selected: false))
+        .accessibilityLabel(label)
+        .disabled(controller.isChangingAccess)
+        .opacity(controller.isChangingAccess ? 0.5 : 1)
+    }
 }
 
-/// A metal slider in a short channel. Sliding it on uncovers the light behind it.
-private struct MetalSwitchStyle: ToggleStyle {
+/// A switch whose colour is the current temperature.
+private struct HeatSwitchStyle: ToggleStyle {
     let celsius: Double
     let margin: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -247,31 +258,32 @@ private struct MetalSwitchStyle: ToggleStyle {
     }
 
     private func track(isOn: Bool) -> some View {
-        let cap = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        return ZStack(alignment: isOn ? .trailing : .leading) {
-            Recess()
-            LinearGradient(
-                colors: [Heat.light(celsius, lift: 0.30), Heat.light(celsius).opacity(0.55)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .opacity(isOn ? 1 : 0)
-            cap
-                .fill(LinearGradient(colors: [Color(white: 0.96), Color(white: 0.68)], startPoint: .top, endPoint: .bottom))
-                .overlay {
-                    HStack(spacing: 2.5) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            Color.black.opacity(0.32).frame(width: 1, height: 9)
-                        }
-                    }
-                }
-                .overlay(cap.strokeBorder(.white.opacity(0.8), lineWidth: 0.5))
-                .frame(width: 24)
-                .shadow(color: .black.opacity(0.7), radius: 2, y: 1)
-                .padding(2.5)
-        }
-        .frame(width: 52, height: 26)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
+        Capsule()
+            .fill(isOn ? Heat.color(max(46, celsius)) : Skin.line)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+                    .padding(3)
+            }
+            .frame(width: 44, height: 26)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
+    }
+}
+
+/// A small outlined button. Filled with ink when it is the current choice.
+private struct ChipStyle: ButtonStyle {
+    let selected: Bool
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6)
+        configuration.label
+            .foregroundStyle(selected ? Skin.tunnel : Skin.ink)
+            .background(selected ? Skin.ink : Skin.line.opacity(hovering ? 0.4 : 0), in: shape)
+            .overlay(shape.strokeBorder(selected ? .clear : Skin.line, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(shape)
+            .onHover { hovering = $0 }
     }
 }

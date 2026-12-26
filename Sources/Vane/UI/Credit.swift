@@ -48,8 +48,8 @@ struct CreditFooter: View {
                 .accessibilityLabel("Open \(Credit.author) on GitHub")
                 .help(Credit.url.absoluteString)
         }
-        .font(.system(size: 12))
-        .padding(.horizontal, 24)
+        .font(.vane(12))
+        .padding(.horizontal, 28)
         .padding(.top, 12)
         .padding(.bottom, 4)
     }

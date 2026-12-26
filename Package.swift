@@ -23,6 +23,7 @@ let package = Package(
             sources: [
                 "Core/Models.swift",
                 "Core/ThermalCurve.swift",
+                "Core/Airflow.swift",
                 "Core/FanController.swift",
                 "SMC/SMCClient.swift",
                 "SMC/PrivilegedWriter.swift"
@@ -39,6 +40,7 @@ let package = Package(
             exclude: [
                 "Core/Models.swift",
                 "Core/ThermalCurve.swift",
+                "Core/Airflow.swift",
                 "Core/FanController.swift",
                 "SMC/SMCClient.swift",
                 "SMC/PrivilegedWriter.swift"

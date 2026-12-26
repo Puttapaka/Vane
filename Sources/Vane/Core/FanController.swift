@@ -102,7 +102,7 @@ public final class FanController {
     public var curveSensorSource: CurveSensorSource {
         didSet {
             UserDefaults.standard.set(curveSensorSource.rawValue, forKey: Keys.curveSensorSource)
-            if mode == .custom && !manualOverrideActive && cooldownSecondsRemaining == 0 {
+            if mode == .custom && followsCurve && cooldownSecondsRemaining == 0 {
                 applyCurveSpeed(points: customCurve)
             }
         }
@@ -139,9 +139,28 @@ public final class FanController {
     public private(set) var safetyTriggeredMessage: String?
     public private(set) var launchAtLoginEnabled: Bool = false
 
+    /// False when this Mac's sensors cannot be read. Nothing may be decided from `primaryTemperature` then.
+    public var hasTemperatures: Bool { !sensors.isEmpty }
+
+    /// The hottest reading. Without readings this is a neutral value, used only to pick a colour.
     public var primaryTemperature: Double {
         sensors.map(\.celsius).max() ?? 42
     }
+
+    /// The hottest reading as text, or a dash when there is none.
+    public var temperatureText: String {
+        hasTemperatures ? temperatureUnit.format(primaryTemperature, decimals: 0) : "–"
+    }
+
+    /// Silent and Custom work from temperature, so they need a reading.
+    public func canUse(_ mode: FanMode) -> Bool {
+        hasTemperatures || mode == .auto || mode == .boost
+    }
+
+    /// True while fan access is being added, updated or removed, including the time the password prompt is open.
+    public private(set) var isChangingAccess = false
+    /// The installed helper came with a different version of Vane.
+    public private(set) var isHelperOutdated = false
 
     /// Temperature currently driving the custom fan curve based on user selection.
     public var curveControlTemperature: Double {
@@ -171,6 +190,7 @@ public final class FanController {
         if mode == .auto {
             return fan.currentRPM < 200 ? "macOS will start \(fans.count > 1 ? "them" : "it") when needed" : "macOS is controlling the \(noun)"
         }
+        if manualOverrideActive && heldTargets[fan.id] == nil { return "Holding another fan by hand" }
         let target = "\(Int(fan.targetRPM.rounded()).formatted(.number)) rpm"
         let delta = fan.targetRPM - fan.currentRPM
         if delta > 180 { return "Speeding up to \(target)" }
@@ -206,10 +226,10 @@ public final class FanController {
         static let hideDockIcon = "vane.hideDockIcon"
     }
 
-    private let smc = SMCClient()
-    private let writer = PrivilegedWriter()
+    private let smc: any FanHardware
+    private let writer: any FanWriting
     private let writeQueue = DispatchQueue(label: "com.vane.smc.write", qos: .userInitiated)
-    private var ringBuffer = RingBuffer<TelemetrySample>(capacity: 60)
+    private var ringBuffer = RingBuffer<TelemetrySample>(capacity: 120)
     private var timer: DispatchSourceTimer?
     private var cooldownTimer: DispatchSourceTimer?
     private var previousModeBeforeCooldown: FanMode = .auto
@@ -222,16 +242,33 @@ public final class FanController {
     private var isSettingModeSilently: Bool = false
     private var heldTargets: [Int: Double] = [:]
     private var manualOverrideActive: Bool { !heldTargets.isEmpty }
+    /// With one fan held by hand, whether the others keep following the curve. False if macOS was running them.
+    private var othersFollowCurve = false
+    private var followsCurve: Bool { heldTargets.isEmpty || othersFollowCurve }
+    private var failedSensorReads = 0
+    /// Shortest time between automatic speed changes.
+    var curveInterval: TimeInterval = 6
+    /// Set while handling something the user did. Only those writes may ask for a password.
+    private var isUserAction = false
+    private var lastUserAction: Date = .distantPast
+    private let refusals = Refusals()
     private var cooldownGeneration = 0
     private var batteryOverride = false
     private let batteryPower: () -> Bool?
 
     public convenience init() {
-        self.init(batteryPower: Self.isOnBatteryPower)
+        self.init(batteryPower: Self.isOnBatteryPower, hardware: SMCClient(), writer: PrivilegedWriter())
     }
 
-    init(batteryPower: @escaping () -> Bool?, simulate: Bool = false) {
+    init(
+        batteryPower: @escaping () -> Bool?,
+        simulate: Bool = false,
+        hardware: any FanHardware = SMCClient(),
+        writer: any FanWriting = PrivilegedWriter()
+    ) {
         self.batteryPower = batteryPower
+        self.smc = hardware
+        self.writer = writer
         let defaults = UserDefaults.standard
         if let raw = defaults.string(forKey: Keys.mode), let saved = FanMode(rawValue: raw) {
             self.mode = saved
@@ -290,6 +327,7 @@ public final class FanController {
 
         self.launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
         self.isPasswordlessEnabled = writer.isPasswordlessInstalled
+        self.isHelperOutdated = writer.isHelperOutdated
         if simulate {
             loadSimulatedHardware()
             return
@@ -334,6 +372,9 @@ public final class FanController {
 
     /// Chooses a mode from the UI. Ends any cooldown, and re-engages the curve if a speed was held by hand.
     public func select(_ newMode: FanMode) {
+        guard canUse(newMode) else { return }
+        beginUserAction()
+        defer { isUserAction = false }
         if cooldownSecondsRemaining > 0 {
             cancelCooldown(restorePrevious: false)
         }
@@ -357,6 +398,8 @@ public final class FanController {
         }
         previousModeBeforeCooldown = mode
         guard seconds > 0 else { return }
+        beginUserAction()
+        defer { isUserAction = false }
         cooldownGeneration += 1
         let generation = cooldownGeneration
         cooldownSecondsRemaining = seconds
@@ -400,24 +443,66 @@ public final class FanController {
         rescheduleTimer()
     }
 
+    /// Adds fan access, or replaces an outdated helper.
     public func enablePasswordlessControl() {
-        lastErrorMessage = nil
-        do {
-            try writer.installPasswordlessHelper()
-            isPasswordlessEnabled = writer.isPasswordlessInstalled
-        } catch {
-            lastErrorMessage = error.localizedDescription
-        }
+        changeAccess({ try $0.installPasswordlessHelper() })
     }
 
     public func disablePasswordlessControl() {
-        lastErrorMessage = nil
-        do {
-            try writer.uninstallPasswordlessHelper()
-            isPasswordlessEnabled = writer.isPasswordlessInstalled
-        } catch {
-            lastErrorMessage = error.localizedDescription
+        let fanIDs = fans.map(\.id)
+        changeAccess({ try $0.uninstallPasswordlessHelper(handingBack: fanIDs) }) { controller in
+            controller.stopControlling(message: nil)
         }
+    }
+
+    /// Runs off the main thread, because it waits for the user to answer a password prompt.
+    private func changeAccess(
+        _ change: @escaping @Sendable (any FanWriting) throws -> Void,
+        then finish: (@MainActor @Sendable (FanController) -> Void)? = nil
+    ) {
+        guard !isChangingAccess else { return }
+        isChangingAccess = true
+        lastErrorMessage = nil
+        let writer = self.writer
+        writeQueue.async { [weak self] in
+            var message: String?
+            var succeeded = false
+            do {
+                try change(writer)
+                succeeded = true
+            } catch PrivilegedWriter.WriteError.authorizationCancelled {
+                // The user chose Cancel. Nothing changed and there is nothing to explain.
+            } catch {
+                message = error.localizedDescription
+            }
+            let done = succeeded
+            let text = message
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isChangingAccess = false
+                self.refreshAccess()
+                if let text { self.lastErrorMessage = text }
+                if done { finish?(self) }
+            }
+        }
+    }
+
+    private func refreshAccess() {
+        isPasswordlessEnabled = writer.isPasswordlessInstalled
+        isHelperOutdated = writer.isHelperOutdated
+    }
+
+    /// Shows Auto without writing to the fan, for when Vane has no access and macOS is in charge.
+    private func stopControlling(message: String?) {
+        cancelCooldown(restorePrevious: false)
+        heldTargets.removeAll()
+        lastWrittenTargets.removeAll()
+        batteryOverride = false
+        isSettingModeSilently = true
+        mode = .auto
+        isSettingModeSilently = false
+        for idx in fans.indices { fans[idx].isManual = false }
+        lastErrorMessage = message
     }
 
     public func setWindowVisible(_ visible: Bool) {
@@ -425,7 +510,7 @@ public final class FanController {
         isWindowVisible = visible
         rescheduleTimer()
         if visible {
-            isPasswordlessEnabled = writer.isPasswordlessInstalled
+            refreshAccess()
             sample()
         }
     }
@@ -439,16 +524,29 @@ public final class FanController {
         }
     }
 
+    private func beginUserAction() {
+        isUserAction = true
+        lastUserAction = Date()
+    }
+
+    /// Call before holding a fan: remembers what the fans that are not held should keep doing.
+    private func noteFansBeforeHolding() {
+        if heldTargets.isEmpty {
+            othersFollowCurve = mode != .auto && hasTemperatures
+        }
+    }
+
     private func restoreHeldTargets() {
         for idx in fans.indices {
             let id = fans[idx].id
             if let rpm = heldTargets[id] {
                 applyHeldTarget(rpm, at: idx)
-            } else if fans[idx].isManual {
+            } else if fans[idx].isManual && !othersFollowCurve {
                 fans[idx].isManual = false
                 if case .liveSMC = hardwareStatus { writeHardwareAuto(fanID: id) }
             }
         }
+        if othersFollowCurve { applyCurveSpeed(points: customCurve) }
     }
 
     private func applyHeldTarget(_ rpm: Double, at idx: Int) {
@@ -464,10 +562,13 @@ public final class FanController {
 
     /// Sets a manual target RPM for a specific fan (or all fans when `fanIndex` is nil).
     public func setTargetRPM(_ rpm: Double, forFan fanIndex: Int?) {
+        beginUserAction()
+        defer { isUserAction = false }
         lastErrorMessage = nil
         if cooldownSecondsRemaining > 0 {
             cancelCooldown(restorePrevious: false)
         }
+        noteFansBeforeHolding()
         let targets: [Int]
         if let idx = fanIndex, fans.indices.contains(idx) {
             targets = [idx]
@@ -492,7 +593,9 @@ public final class FanController {
     public func setAllFans(fraction: Double, switchToCustom: Bool = true) {
         lastErrorMessage = nil
         if switchToCustom {
+            beginUserAction()
             if cooldownSecondsRemaining > 0 { cancelCooldown(restorePrevious: false) }
+            noteFansBeforeHolding()
             batteryOverride = autoOnBattery && batteryPower() == true
         }
         for idx in fans.indices {
@@ -512,6 +615,7 @@ public final class FanController {
             mode = .custom
             isSettingModeSilently = false
         }
+        if switchToCustom { isUserAction = false }
     }
 
     public func resetToAuto() {
@@ -538,6 +642,7 @@ public final class FanController {
         cooldownTimer = nil
         timer?.cancel()
         timer = nil
+        writer.stopAsking() // Otherwise quitting would wait for an open password prompt.
         writeQueue.sync {} // Let any pending speed change land first, so it cannot undo the hand-back.
         // A cool-down started from Auto also holds the fan, so check for that as well as the mode.
         let isControlling = mode != .auto || cooldownSecondsRemaining > 0
@@ -547,6 +652,14 @@ public final class FanController {
             }
         }
         smc.close()
+    }
+
+    /// Waits for queued fan changes to reach the writer. For tests.
+    func finishWrites() async {
+        await withCheckedContinuation { done in
+            writeQueue.async { Task { @MainActor in done.resume() } }
+        }
+        await Task.yield()
     }
 
     // MARK: - Private
@@ -566,8 +679,7 @@ public final class FanController {
             if !detectedFans.isEmpty {
                 hardwareStatus = .liveSMC
                 fans = detectedFans
-                let detectedSensors = smc.readThermalSensors()
-                sensors = detectedSensors.isEmpty ? defaultSimulatedSensors() : detectedSensors
+                sensors = smc.readThermalSensors()
                 recordSample()
                 return
             } else {
@@ -600,6 +712,7 @@ public final class FanController {
 
     /// Appends the current reading. History only ever contains real readings.
     private func recordSample() {
+        guard hasTemperatures else { return }
         let avgFrac = fans.isEmpty ? 0 : fans.map(\.currentFraction).reduce(0, +) / Double(fans.count)
         ringBuffer.append(
             TelemetrySample(
@@ -632,7 +745,8 @@ public final class FanController {
         timer.schedule(deadline: .now() + tier.interval, repeating: tier.interval, leeway: tier.leeway)
     }
 
-    private func sample(restoringAfterWake: Bool = false) {
+    func sample(restoringAfterWake: Bool = false) {
+        var lostTemperatures = false
         if case .liveSMC = hardwareStatus {
             let liveFans = smc.readFans()
             if !liveFans.isEmpty {
@@ -641,6 +755,14 @@ public final class FanController {
             let liveSensors = smc.readThermalSensors()
             if !liveSensors.isEmpty {
                 sensors = liveSensors
+                failedSensorReads = 0
+            } else if hasTemperatures {
+                // Ride out a brief glitch, but never keep acting on an old temperature.
+                failedSensorReads += 1
+                if failedSensorReads >= 3 {
+                    sensors = []
+                    lostTemperatures = true
+                }
             }
         } else {
             if restoringAfterWake {
@@ -661,8 +783,14 @@ public final class FanController {
             }
         }
 
+        // Without a temperature nothing here can respond to heat, so macOS has to.
+        if !hasTemperatures && cooldownSecondsRemaining == 0
+            && (mode == .silent || (mode == .custom && (followsCurve || lostTemperatures))) {
+            resetToAuto()
+        }
+
         // Safety override: if peak temp hits 92°C during low manual/silent control, restore Auto.
-        if autoSafetyOverride && primaryTemperature >= 92 && mode != .auto && mode != .boost && cooldownSecondsRemaining == 0 {
+        if autoSafetyOverride && hasTemperatures && primaryTemperature >= 92 && mode != .auto && mode != .boost && cooldownSecondsRemaining == 0 {
             safetyTriggeredMessage = "Reached \(temperatureUnit.format(primaryTemperature, decimals: 0)), so Vane handed the fan back to macOS."
             resetToAuto()
         } else if primaryTemperature < 82 {
@@ -677,9 +805,9 @@ public final class FanController {
             } else if mode != .auto {
                 applyCurrentMode()
             }
-        } else if mode == .custom && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > 6.0 {
+        } else if mode == .custom && followsCurve && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
             applyCurveSpeed(points: customCurve, useHysteresis: true)
-        } else if mode == .silent && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > 6.0 {
+        } else if mode == .silent && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
             applyCurveSpeed(points: ThermalCurve.silentPoints, useHysteresis: true)
         }
 
@@ -736,7 +864,9 @@ public final class FanController {
         }
     }
 
+    /// Sets every fan that is not held by hand to the curve's speed for the current temperature.
     private func applyCurveSpeed(points: [CurvePoint], useHysteresis: Bool = false) {
+        guard hasTemperatures else { return }
         let controlTemp = curveControlTemperature
         if useHysteresis, let previousTemp = lastCurveEvalTemp, abs(controlTemp - previousTemp) < 2.0 {
             return
@@ -744,7 +874,7 @@ public final class FanController {
         lastCurveEvalTemp = controlTemp
         let fraction = ThermalCurve.evaluate(temperature: controlTemp, points: points)
         lastCurveWriteTime = Date()
-        for idx in fans.indices {
+        for idx in fans.indices where heldTargets[fans[idx].id] == nil {
             let target = fans[idx].rpm(forFraction: fraction)
             fans[idx].targetRPM = target
             fans[idx].isManual = true
@@ -758,38 +888,65 @@ public final class FanController {
     }
 
     private func writeHardwareTarget(fanID: Int, rpm: Double) {
-        let writer = self.writer
         lastWrittenTargets[fanID] = rpm
-        writeQueue.async { [weak self] in
+        let issued = Date()
+        let isUserAction = self.isUserAction
+        let refusals = self.refusals
+        write { writer in
+            // One refusal covers everything asked for up to that moment, so Cancel is only needed once.
+            let mayAsk = isUserAction && issued > refusals.latest
             do {
-                try writer.setManualRPM(fanIndex: fanID, rpm: rpm)
-                let installed = writer.isPasswordlessInstalled
-                Task { @MainActor [weak self] in
-                    self?.isPasswordlessEnabled = installed
-                }
-            } catch {
-                let message = error.localizedDescription
-                Task { @MainActor [weak self] in
-                    self?.lastErrorMessage = message
-                }
+                try writer.setManualRPM(fanIndex: fanID, rpm: rpm, mayAsk: mayAsk)
+            } catch PrivilegedWriter.WriteError.authorizationCancelled {
+                refusals.record()
+                throw PrivilegedWriter.WriteError.authorizationCancelled
+            }
+        } onError: { controller, error in
+            switch error {
+            case PrivilegedWriter.WriteError.authorizationCancelled, PrivilegedWriter.WriteError.accessNeeded:
+                // Ignore if the user has asked for something newer, or this was already dealt with.
+                let decided = max(issued, refusals.latest)
+                let isControlling = controller.mode != .auto || controller.cooldownSecondsRemaining > 0
+                guard controller.lastUserAction <= decided, isControlling else { return }
+                controller.stopControlling(message: error.localizedDescription)
+            default:
+                controller.lastErrorMessage = error.localizedDescription
             }
         }
     }
 
     private func writeHardwareAuto(fanID: Int) {
-        let writer = self.writer
         lastWrittenTargets.removeValue(forKey: fanID)
+        write { writer in
+            try writer.setAuto(fanIndex: fanID)
+        } onError: { controller, error in
+            if case PrivilegedWriter.WriteError.accessNeeded = error {
+                controller.lastErrorMessage = "Vane couldn’t hand the fan back to macOS. Allow fan access in Settings, or restart your Mac."
+            } else {
+                controller.lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Runs one change on the serial write queue and reports back on the main thread.
+    private func write(
+        _ change: @escaping @Sendable (any FanWriting) throws -> Void,
+        onError: @escaping @MainActor @Sendable (FanController, any Error) -> Void
+    ) {
+        let writer = self.writer
         writeQueue.async { [weak self] in
             do {
-                try writer.setAuto(fanIndex: fanID)
+                try change(writer)
                 let installed = writer.isPasswordlessInstalled
                 Task { @MainActor [weak self] in
-                    self?.isPasswordlessEnabled = installed
+                    guard let self else { return }
+                    if installed && !self.isPasswordlessEnabled { self.refreshAccess() }
                 }
             } catch {
-                let message = error.localizedDescription
                 Task { @MainActor [weak self] in
-                    self?.lastErrorMessage = message
+                    guard let self else { return }
+                    self.refreshAccess()
+                    onError(self, error)
                 }
             }
         }
@@ -799,5 +956,23 @@ public final class FanController {
         if let data = try? JSONEncoder().encode(customCurve) {
             UserDefaults.standard.set(data, forKey: Keys.curve)
         }
+    }
+}
+
+/// When the user last refused a password prompt.
+private final class Refusals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date: Date = .distantPast
+
+    var latest: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return date
+    }
+
+    func record() {
+        lock.lock()
+        date = Date()
+        lock.unlock()
     }
 }
