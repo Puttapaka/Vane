@@ -119,8 +119,7 @@ private final class AirMetalView: MTKView {
             guard input != oldValue else { return }
             if input.isDark != oldValue.isDark { colours = nil }
             // Changes ease in over many frames. Draw them at this view's own steady rate, not once per screen refresh.
-            drawUntil = CACurrentMediaTime() + 0.25
-            isPaused = false
+            drawBriefly()
         }
     }
 
@@ -155,8 +154,7 @@ private final class AirMetalView: MTKView {
         super.setFrameSize(newSize)
         guard newSize.width >= 1, newSize.height >= 1 else { return }
         drawableSize = CGSize(width: newSize.width.rounded(), height: newSize.height.rounded())
-        drawUntil = CACurrentMediaTime() + 0.25
-        isPaused = false
+        drawBriefly()
     }
 
     private var hasDrawn = false
@@ -177,8 +175,13 @@ private final class AirMetalView: MTKView {
     }
 
     @objc private func visibilityChanged() {
+        drawBriefly()
+    }
+
+    /// Off screen the timer must stay stopped: left running it wakes the processor 30 times a second for nothing.
+    private func drawBriefly() {
         drawUntil = CACurrentMediaTime() + 0.25
-        isPaused = !isOnScreen && hasDrawn
+        isPaused = window == nil || (!isOnScreen && hasDrawn)
     }
 
     override func draw(_ dirtyRect: NSRect) {

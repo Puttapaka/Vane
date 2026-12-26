@@ -105,19 +105,37 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
+        guard mainWindow === notification.object as? NSWindow else { return }
         controller.setWindowVisible(false)
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
+        guard mainWindow === notification.object as? NSWindow else { return }
         controller.setWindowVisible(true)
     }
 
+    /// A closed window would still be laid out for every reading, so let it go. It is made again when needed.
     func windowWillClose(_ notification: Notification) {
-        controller.setWindowVisible(false)
+        let window = notification.object as? NSWindow
+        if window === mainWindow { controller.setWindowVisible(false) }
+        // After this event, because the window is still busy closing.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window, !window.isVisible else { return }
+            window.delegate = nil
+            window.contentViewController = nil
+            if window === self.mainWindow { self.mainWindow = nil }
+            if window === self.settingsWindow { self.settingsWindow = nil }
+        }
+    }
+
+    /// Completely covered counts as hidden, so there is no need to read the sensors as often.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = mainWindow, window === notification.object as? NSWindow, window.isVisible else { return }
+        controller.setWindowVisible(window.occlusionState.contains(.visible))
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        controller.setWindowVisible(true)
+        if mainWindow === notification.object as? NSWindow { controller.setWindowVisible(true) }
     }
 
     private func createMainWindow() {
@@ -159,6 +177,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.center()
             settingsWindow = window
         }

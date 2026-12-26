@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- With its window closed, Vane now uses about a tenth of the processor time it did, and about half the memory.
+- Vane reads the sensors less often while its window is completely covered.
+
 ## 1.2.0
 
 Vane now shows why your Mac is hot, and can deal with it by itself.

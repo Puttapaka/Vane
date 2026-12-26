@@ -124,9 +124,11 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private func configurePopover() {
         popover.behavior = .transient
         popover.animates = true
-        popover.contentSize = PopoverView.size(for: controller)
         popover.delegate = self
+    }
 
+    /// Made each time the panel opens and dropped when it closes, so a closed panel costs nothing.
+    private func makePanel() -> NSViewController {
         let content = PopoverView(
             controller: controller,
             onOpenMainWindow: { [weak self] in
@@ -140,7 +142,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         )
         let hosting = NSHostingController(rootView: content)
         hosting.preferredContentSize = PopoverView.size(for: controller)
-        popover.contentViewController = hosting
+        return hosting
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -150,7 +152,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
         } else {
             updateTitle()
             popover.contentSize = PopoverView.size(for: controller)
-            popover.contentViewController?.preferredContentSize = popover.contentSize
+            popover.contentViewController = makePanel()
             controller.setPopoverOpen(true)
             // Match the app, not the menu bar, which can be dark over a dark wallpaper.
             popover.appearance = NSApp.effectiveAppearance
@@ -161,5 +163,6 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         controller.setPopoverOpen(false)
+        popover.contentViewController = nil
     }
 }

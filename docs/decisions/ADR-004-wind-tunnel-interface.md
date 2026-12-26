@@ -29,7 +29,8 @@ The first version drew lines with specks sliding along them. The user asked for 
 - The processor works out the field only when a rounded speed or temperature changes. Everything that moves is done by the graphics chip, at one pixel per point.
 - The air is drawn 30 times a second. It stops when the window is not in use, with Reduce Motion, or when **Show air moving** is off.
 - No blurred shadows or rolling digits: both were measured to cost far more than the airflow.
-- Measured on an M5 MacBook Pro: 4 to 6% of one core with air moving, 3.5% with the fan off, under 1% when another app is in front.
+- A closed window or panel is thrown away and made again when needed. Kept, it was laid out for every reading.
+- Measured on an M5 MacBook Pro: 4 to 7% of one core and about 95 MB with air moving. With only the menu bar icon, 0.2%, 30 MB and no idle wakeups.
 
 ## Consequences
 - With two fans, each has its own intake and half of the tunnel.
