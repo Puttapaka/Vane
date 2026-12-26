@@ -124,7 +124,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
     private func configurePopover() {
         popover.behavior = .transient
         popover.animates = true
-        popover.contentSize = PopoverView.size
+        popover.contentSize = PopoverView.size(for: controller)
         popover.delegate = self
 
         let content = PopoverView(
@@ -139,7 +139,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             }
         )
         let hosting = NSHostingController(rootView: content)
-        hosting.preferredContentSize = PopoverView.size
+        hosting.preferredContentSize = PopoverView.size(for: controller)
         popover.contentViewController = hosting
     }
 
@@ -149,6 +149,8 @@ final class StatusBarController: NSObject, NSPopoverDelegate {
             popover.performClose(sender)
         } else {
             updateTitle()
+            popover.contentSize = PopoverView.size(for: controller)
+            popover.contentViewController?.preferredContentSize = popover.contentSize
             controller.setPopoverOpen(true)
             // Match the app, not the menu bar, which can be dark over a dark wallpaper.
             popover.appearance = NSApp.effectiveAppearance

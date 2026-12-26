@@ -16,7 +16,7 @@ The user asked for a redesign from scratch and chose this direction from three p
 4. **Colour means temperature, always.** `Heat` is the only source of hue. Air that has not warmed is slate.
 5. **History and curve are the same idea.** History is a ribbon: thickness is fan speed, colour is temperature. The curve is a stream that widens with heat.
 6. **The parts look like what they are.** The user asked for real components and circuits. `BoardLayout` is the one source for both the drawing and the air's obstacles: chip packages with dies, heat sink fins, memory beside the SoC, and a battery of three cells. Board, circuits and parts without a sensor stay neutral.
-7. **The board is an illustration.** It is laid out for clear airflow and is not a map of the Mac. On Apple silicon the CPU and GPU share one chip; Vane shows them apart because they have separate readings. The number of blocks on a die does not count cores.
+7. **The board is an illustration.** It is laid out for clear airflow and is not a map of the Mac. On Apple silicon the CPU and GPU share one chip; Vane shows them apart because they have separate readings. The blocks on the CPU and GPU match the core counts of the Mac Vane runs on, up to 24 in a row.
 
 ## Drawing the air
 The first version drew lines with specks sliding along them. The user asked for something that looks like air blowing, with depth. `AirView` is a Metal view that slides three sheets of noise along the field: near sheets are larger and faster, and each is lit from above. Parts have side walls and shadows.

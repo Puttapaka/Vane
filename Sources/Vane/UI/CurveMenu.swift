@@ -73,7 +73,7 @@ struct CurveMenu: View {
     }
 }
 
-private struct MenuRowStyle: ButtonStyle {
+struct MenuRowStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {

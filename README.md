@@ -22,9 +22,29 @@ Vane shows the air moving through your Mac. It flows around the chips on the log
 
 ### Draw your own fan curve
 
-Drag the four points to choose how hard the fan works at each temperature. The curve can follow the CPU, GPU, SoC or whichever is hottest, and it can never slow the fan down as your Mac heats up.
+Drag the four points to choose how hard the fan works at each temperature. The curve can follow the CPU, GPU, SoC or whichever is hottest, and it can never slow the fan down as your Mac heats up. Save up to six curves and switch between them from the menu bar.
 
 ![The fan curve, with four draggable points and a marker for the current temperature](docs/images/curve.png)
+
+### See what's heating your Mac
+
+**Busy apps** lists the apps working hardest right now. **Today** shows the last 24 hours of heat and fan speed. Point at any moment to see which app was busiest.
+
+![The last 24 hours, with a gap where the Mac was asleep](docs/images/today.png)
+
+### Let it work by itself
+
+- **App modes:** use Boost while your video editor is open, then go back to your own mode when it closes.
+- **Quiet hours:** stay in Silent at night.
+- **Heat alerts:** get a notification when Vane hands the fan back to macOS because of heat.
+
+Choosing a mode yourself always wins.
+
+<img src="docs/images/automatic.png" width="480" alt="The Automatic page in Settings, with app modes and quiet hours">
+
+### Check your fan
+
+Vane can run the fan at three speeds and tell you if it doesn't reach them, which can mean it's blocked or worn.
 
 ### Watch it at rest
 
@@ -78,10 +98,10 @@ macOS handles the password; Vane never sees it. Reading temperatures needs no pa
 ## Is it safe?
 
 - Speeds always stay within the range your Mac's own hardware reports.
-- At 92 °C, Vane hands the fan back to macOS if you're in Silent or Custom. This is on by default.
+- At 92 °C, Vane hands the fan back to macOS if you're in Silent or Custom, including during quiet hours. This is on by default.
 - If Vane loses your Mac's temperature readings, it hands the fan back to macOS.
 - When you quit, Vane returns the fan to macOS. This is on by default too.
-- Vane makes no network connections and collects nothing.
+- Vane makes no network connections. The last 24 hours of readings, with the name of the busiest app, stay in a file on your Mac.
 
 If Vane is force-quit or crashes, the fan stays at its last speed. Open Vane and choose **Auto**, or restart your Mac. A fan that runs slower than macOS wants lets your Mac get hotter, so use Vane at your own risk.
 
@@ -93,6 +113,7 @@ Vane has only been tested on an M5 MacBook Pro (`Mac17,2`) with macOS 27.3. Othe
 
 1. In Vane, open **Settings** and click **Remove** next to **Fan access is on**.
 2. Quit Vane and move it to the Trash.
+3. To delete the last 24 hours of readings too, remove the `Vane` folder in `~/Library/Application Support`.
 
 If you already deleted Vane, remove its helper in Terminal:
 

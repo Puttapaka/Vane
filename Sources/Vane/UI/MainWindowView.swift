@@ -12,13 +12,22 @@ struct MainWindowView: View {
 
     @State private var pane: Pane = .history
     @State private var draftRPM: Double?
-    @State private var inspected: TelemetrySample?
-    @State private var showingCurveMenu = false
+    @State private var inspected: RibbonPoint?
+    @State private var openMenu: Menu?
 
     private enum Pane: CaseIterable {
-        case history, curve
-        var title: String { self == .history ? "Last 90 seconds" : "Fan curve" }
+        case history, day, apps, curve
+        var title: String {
+            switch self {
+            case .history: "Now"
+            case .day: "Today"
+            case .apps: "Busy apps"
+            case .curve: "Fan curve"
+            }
+        }
     }
+
+    private enum Menu { case curves, source }
 
     private let margin: CGFloat = 28
 
@@ -45,15 +54,21 @@ struct MainWindowView: View {
         .frame(minWidth: 740, idealWidth: 820, maxWidth: .infinity, minHeight: 664, idealHeight: 720, maxHeight: .infinity)
         .background(Skin.body)
         .overlayPreferenceValue(CurveMenuAnchor.self) { anchor in
-            if showingCurveMenu, let anchor {
+            if let openMenu, let anchor {
                 GeometryReader { geo in
                     let button = geo[anchor]
-                    let size = CurveMenu.size
+                    let size = openMenu == .source ? CurveMenu.size : SavedCurvesMenu.size(for: controller)
                     // A click anywhere else closes the menu.
                     Color.clear
                         .contentShape(Rectangle())
-                        .onTapGesture { showingCurveMenu = false }
-                    CurveMenu(controller: controller) { showingCurveMenu = false }
+                        .onTapGesture { self.openMenu = nil }
+                    Group {
+                        if openMenu == .source {
+                            CurveMenu(controller: controller) { self.openMenu = nil }
+                        } else {
+                            SavedCurvesMenu(controller: controller) { self.openMenu = nil }
+                        }
+                    }
                         .offset(
                             x: min(button.maxX, geo.size.width - 12) - size.width,
                             y: min(button.maxY + 4, geo.size.height - 8 - size.height)
@@ -93,20 +108,26 @@ struct MainWindowView: View {
                 ForEach(Pane.allCases, id: \.self) { item in
                     Button(item.title) {
                         pane = item
-                        showingCurveMenu = false
+                        openMenu = nil
                     }
                     .buttonStyle(QuietButtonStyle(prominent: pane == item))
                     .accessibilityAddTraits(pane == item ? .isSelected : [])
                 }
                 Spacer()
-                if pane == .history {
+                switch pane {
+                case .history, .day:
                     if let inspected {
-                        Text("\(controller.temperatureUnit.format(inspected.maxTemp)) at \(rpmText(inspected.averageRPM)) rpm")
+                        Text(describe(inspected))
                             .font(.vane(13, .semibold))
                             .monospacedDigit()
                             .foregroundStyle(Skin.ink)
+                            .lineLimit(1)
                     }
-                } else {
+                case .apps:
+                    Text("100% is one processor core")
+                        .font(.vane(12))
+                        .foregroundStyle(Skin.inkSecondary)
+                case .curve:
                     curveControls
                 }
             }
@@ -114,12 +135,21 @@ struct MainWindowView: View {
 
             switch pane {
             case .history:
-                HistoryRibbon(
-                    samples: controller.history,
-                    maxRPM: controller.fans.map(\.maxRPM).max() ?? 6000,
-                    inspected: $inspected
-                )
-                .frame(height: 92)
+                HistoryRibbon.recent(controller.history, maxRPM: maxRPM, inspected: $inspected)
+                    .frame(height: 92)
+            case .day:
+                if controller.day.count > 1 {
+                    HistoryRibbon.day(controller.day, maxRPM: maxRPM, inspected: $inspected)
+                        .frame(height: 92)
+                } else {
+                    Text("Your day fills in minute by minute while Vane is open.")
+                        .font(.vane(13))
+                        .foregroundStyle(Skin.inkSecondary)
+                        .frame(height: 92)
+                }
+            case .apps:
+                BusyAppsView(apps: controller.busyApps)
+                    .frame(height: 92)
             case .curve:
                 CurveEditorView(
                     points: controller.customCurve,
@@ -135,6 +165,32 @@ struct MainWindowView: View {
         .padding(.bottom, 12)
     }
 
+    private var maxRPM: Double { controller.fans.map(\.maxRPM).max() ?? 6000 }
+
+    private func describe(_ point: RibbonPoint) -> String {
+        let reading = "\(controller.temperatureUnit.format(point.celsius, decimals: 0)) at \(rpmText(point.rpm)) rpm"
+        guard pane == .day else { return reading }
+        let time = point.date.formatted(date: .omitted, time: .shortened)
+        return "\(time): \(reading)" + (point.app.map { ", mostly \($0)" } ?? "")
+    }
+
+    private func menuButton(_ title: String, _ menu: Menu, help: String) -> some View {
+        Button {
+            openMenu = openMenu == menu ? nil : menu
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .rotationEffect(.degrees(openMenu == menu ? 180 : 0))
+            }
+        }
+        .buttonStyle(QuietButtonStyle())
+        .fixedSize()
+        .anchorPreference(key: CurveMenuAnchor.self, value: .bounds) { openMenu == menu ? $0 : nil }
+        .help(help)
+    }
+
     @ViewBuilder
     private var curveControls: some View {
         if controller.canUse(.custom), controller.mode != .custom || controller.isHoldingSpeed {
@@ -142,20 +198,16 @@ struct MainWindowView: View {
                 .buttonStyle(QuietButtonStyle(prominent: true))
                 .help("Let this curve set the fan speed")
         }
-        Button {
-            showingCurveMenu.toggle()
-        } label: {
-            HStack(spacing: 5) {
-                Text(controller.curveSensorSource == .peak ? "Follows hottest part" : "Follows \(controller.curveSensorSource.title)")
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .rotationEffect(.degrees(showingCurveMenu ? 180 : 0))
-            }
-        }
-        .buttonStyle(QuietButtonStyle())
-        .fixedSize()
-        .anchorPreference(key: CurveMenuAnchor.self, value: .bounds) { $0 }
-        .help("Choose which temperature the curve follows")
+        menuButton(
+            controller.curves.first { $0.id == controller.activeCurveID }?.name ?? "Curves",
+            .curves,
+            help: "Choose, name or add a curve"
+        )
+        menuButton(
+            controller.curveSensorSource == .peak ? "Follows hottest" : "Follows \(controller.curveSensorSource.title)",
+            .source,
+            help: "Choose which temperature the curve follows"
+        )
     }
 
     // MARK: - Notices

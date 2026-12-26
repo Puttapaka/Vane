@@ -12,74 +12,211 @@ struct SettingsView: View {
 
     private let margin: CGFloat = 28
     @AppStorage("vane.movingAir") private var movingAir = true
+    @AppStorage(HeatAlerts.key) private var heatAlerts = false
+    @State private var alertsRefused = false
+    @State private var page: Page = .general
     private var celsius: Double { controller.primaryTemperature }
+
+    enum Page: String, CaseIterable {
+        case general, automatic, fan
+        var title: String {
+            switch self {
+            case .general: "General"
+            case .automatic: "Automatic"
+            case .fan: "Fan"
+            }
+        }
+    }
+
+    init(controller: FanController, page: Page = .general) {
+        self.controller = controller
+        _page = State(initialValue: page)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center) {
+            HStack(alignment: .firstTextBaseline, spacing: 18) {
                 Text("Settings")
                     .font(.vane(32))
                     .foregroundStyle(Skin.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                unitKeys
+                ForEach(Page.allCases, id: \.self) { item in
+                    Button(item.title) { page = item }
+                        .buttonStyle(QuietButtonStyle(prominent: page == item))
+                        .accessibilityAddTraits(page == item ? .isSelected : [])
+                }
             }
             .padding(.horizontal, margin)
             .padding(.top, 4)
-            .padding(.bottom, 20)
+            .padding(.bottom, 14)
 
-            heading("Show in the menu bar")
-            menuBarKeys
-
-            heading("Hand the fan back to macOS")
-                .padding(.top, 10)
-            row(
-                "When it gets too hot",
-                detail: "At \(controller.temperatureUnit.format(92, decimals: 0)), if you’re in Silent or Custom",
-                isOn: $controller.autoSafetyOverride
-            )
-            Divider().overlay(Skin.line).padding(.horizontal, margin)
-            row("On battery power", detail: "You can choose another mode until you reconnect power.", isOn: $controller.autoOnBattery)
-            Divider().overlay(Skin.line).padding(.horizontal, margin)
-            row("When Vane quits", isOn: $controller.restoreAutoOnQuit)
-            Divider().overlay(Skin.line).padding(.horizontal, margin)
-
-            heading("App")
-                .padding(.top, 10)
-            row(
-                "Open at login",
-                isOn: Binding(
-                    get: { controller.launchAtLoginEnabled },
-                    set: { controller.toggleLaunchAtLogin($0) }
-                )
-            )
-            Divider().overlay(Skin.line).padding(.horizontal, margin)
-            row("Hide the Dock icon", isOn: $controller.hideDockIcon)
-            Divider().overlay(Skin.line).padding(.horizontal, margin)
-            row("Show air moving", detail: "Only while you’re using the window", isOn: $movingAir)
-
-            if !controller.hardwareStatus.isSimulated {
-                Divider().overlay(Skin.line).padding(.horizontal, margin)
-                fanAccess
+            // One size for every page, so the window stays put. A long list of apps scrolls.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    switch page {
+                    case .general: general
+                    case .automatic: automatic
+                    case .fan: fan
+                    }
+                    if let error = controller.lastErrorMessage {
+                        divider
+                        note(error, "exclamationmark.triangle.fill")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 10)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: 470)
 
-            if let error = controller.lastErrorMessage {
-                Divider().overlay(Skin.line).padding(.horizontal, margin)
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.vane(12))
-                    .foregroundStyle(Skin.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, margin)
-                    .padding(.vertical, 12)
-            }
-
-            Divider().overlay(Skin.line).padding(.horizontal, margin)
+            divider
             CreditFooter()
         }
         .padding(.bottom, 10)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
         .background(Skin.body.ignoresSafeArea())
+    }
+
+    // MARK: - Pages
+
+    @ViewBuilder
+    private var general: some View {
+        heading("Show in the menu bar")
+        menuBarKeys
+        HStack {
+            rowLabel("Temperatures in", detail: nil)
+            Spacer()
+            unitKeys
+        }
+        .padding(.horizontal, margin)
+        .frame(minHeight: 48)
+        .padding(.top, 10)
+        divider
+        row(
+            "Open at login",
+            isOn: Binding(
+                get: { controller.launchAtLoginEnabled },
+                set: { controller.toggleLaunchAtLogin($0) }
+            )
+        )
+        divider
+        row("Hide the Dock icon", isOn: $controller.hideDockIcon)
+        divider
+        row("Show air moving", detail: "Only while you’re using the window", isOn: $movingAir)
+    }
+
+    @ViewBuilder
+    private var automatic: some View {
+        if !controller.canAutomate {
+            note("App modes and quiet hours need fan access. You can allow it under Fan.", "lock")
+        }
+        heading("When an app is open")
+        AppRulesSection(controller: controller, margin: margin)
+        divider
+        row("Quiet hours", detail: "Uses Silent. An open app above comes first.", isOn: $controller.quietHours.isOn)
+        if controller.quietHours.isOn {
+            HStack(spacing: 10) {
+                Text("From")
+                TimeStepper(label: "Quiet hours start", minute: $controller.quietHours.start)
+                Text("to")
+                TimeStepper(label: "Quiet hours end", minute: $controller.quietHours.end)
+            }
+            .font(.vane(13))
+            .foregroundStyle(Skin.inkSecondary)
+            .padding(.horizontal, margin)
+            .padding(.bottom, 12)
+        }
+
+        heading("Hand the fan back to macOS")
+            .padding(.top, 10)
+        row(
+            "When it gets too hot",
+            detail: "At \(controller.temperatureUnit.format(92, decimals: 0)), if you’re in Silent or Custom",
+            isOn: $controller.autoSafetyOverride
+        )
+        if controller.autoSafetyOverride && HeatAlerts.isAvailable {
+            divider
+            row(
+                "Tell me when that happens",
+                detail: alertsRefused ? "Allow notifications for Vane in System Settings first" : "Shows a notification",
+                isOn: Binding(get: { heatAlerts }, set: setAlerts)
+            )
+        }
+        divider
+        row("On battery power", detail: "You can choose another mode until you reconnect power.", isOn: $controller.autoOnBattery)
+        divider
+        row("When Vane quits", isOn: $controller.restoreAutoOnQuit)
+    }
+
+    @ViewBuilder
+    private var fan: some View {
+        if !controller.hardwareStatus.isSimulated {
+            fanAccess
+            divider
+        }
+        HStack(spacing: 8) {
+            rowLabel("Check the \(controller.fans.count > 1 ? "fans" : "fan")", detail: checkDetail)
+            Spacer()
+            if controller.fanCheck == nil {
+                accessKey("Check", label: "Check the fan", action: controller.startFanCheck)
+            } else {
+                accessKey("Stop", label: "Stop the fan check", action: controller.stopFanCheck)
+            }
+        }
+        .padding(.horizontal, margin)
+        .padding(.vertical, 10)
+        if controller.fanCheck == nil, let result = controller.lastFanCheck {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(result.readings.enumerated()), id: \.offset) { _, reading in
+                    HStack {
+                        Text(result.readings.contains { $0.fan != reading.fan } ? "\(reading.fan), asked for \(rpmText(reading.asked))" : "Asked for \(rpmText(reading.asked))")
+                        Spacer()
+                        Text("reached \(rpmText(reading.reached)) rpm")
+                            .fontWeight(reading.isGood ? .medium : .bold)
+                            .foregroundStyle(reading.isGood ? Skin.inkSecondary : Skin.ink)
+                    }
+                }
+            }
+            .font(.vane(12))
+            .monospacedDigit()
+            .foregroundStyle(Skin.inkSecondary)
+            .padding(.horizontal, margin)
+            .padding(.bottom, 12)
+        }
+    }
+
+    private var checkDetail: String {
+        if let check = controller.fanCheck {
+            return "Step \(check.step + 1) of \(FanCheck.steps.count), \(rpmText(controller.primaryRPM)) rpm"
+        }
+        guard let result = controller.lastFanCheck else { return "Runs it at three speeds, for up to 45 seconds" }
+        return "\(result.summary)\nChecked \(result.date.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    private func setAlerts(_ on: Bool) {
+        guard on else {
+            heatAlerts = false
+            return
+        }
+        Task {
+            heatAlerts = await HeatAlerts.shared.allow()
+            alertsRefused = !heatAlerts
+        }
+    }
+
+    private var divider: some View {
+        Divider().overlay(Skin.line).padding(.horizontal, margin)
+    }
+
+    private func note(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.vane(12))
+            .foregroundStyle(Skin.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, margin)
+            .padding(.vertical, 12)
     }
 
     private func heading(_ text: String) -> some View {
@@ -187,6 +324,7 @@ struct SettingsView: View {
                 Text(detail)
                     .font(.vane(12))
                     .foregroundStyle(Skin.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -272,7 +410,7 @@ private struct HeatSwitchStyle: ToggleStyle {
 }
 
 /// A small outlined button. Filled with ink when it is the current choice.
-private struct ChipStyle: ButtonStyle {
+struct ChipStyle: ButtonStyle {
     let selected: Bool
     @State private var hovering = false
 

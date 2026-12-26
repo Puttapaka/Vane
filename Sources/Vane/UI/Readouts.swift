@@ -17,7 +17,7 @@ struct Readouts: View {
     }
 
     var body: some View {
-        HStack(alignment: .lastTextBaseline) {
+        HStack(alignment: compact ? .lastTextBaseline : .center) {
             HStack(alignment: .firstTextBaseline, spacing: compact ? 5 : 8) {
                 if isOff {
                     Text(controller.fans.count > 1 ? "Fans off" : "Fan off")
@@ -37,15 +37,28 @@ struct Readouts: View {
                 Text(draftRPM == nil ? controller.fanActivityLabel : "Release to hold this speed")
                     .font(.vane(compact ? 12 : 15, .semibold))
                     .monospacedDigit()
-                Text(hottestText)
-                    .font(.vane(compact ? 11 : 13))
-                    .foregroundStyle(Skin.inkSecondary)
+                ForEach(details, id: \.self) { line in
+                    Text(line)
+                        .font(.vane(compact ? 11 : 13))
+                        .foregroundStyle(Skin.inkSecondary)
+                }
             }
         }
         .foregroundStyle(Skin.ink)
         .lineLimit(1)
         .minimumScaleFactor(0.8)
+        // Room for every line, so nothing below moves when one comes or goes.
+        .frame(height: compact ? nil : 66)
         .accessibilityElement(children: .combine)
+    }
+
+    /// What matters most after the fan itself: why Vane chose this mode, what is hot, and which app is behind it.
+    private var details: [String] {
+        let automation = controller.activeAutomation?.label
+        if compact { return [automation ?? hottestText] }
+        if let automation { return [automation, hottestText] }
+        guard let app = controller.busyApps.first, app.percent >= 50 else { return [hottestText] }
+        return [hottestText, "\(app.name) is working hardest"]
     }
 
     private var hottestText: String {

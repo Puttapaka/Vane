@@ -65,6 +65,11 @@ Sources/
     VaneApp.swift                      AppKit delegate, window lifecycle, menu shortcuts, wake observer
     Core/
       Models.swift                     Value types, enums, RingBuffer, TemperatureUnit, MenuBarStyle
+      Automation.swift                 App rules, quiet hours and saved curves
+      BusyApps.swift                   Finds the apps using the most processor time
+      ChipInfo.swift                   This Mac's chip name and cores
+      DayHistory.swift                 The last 24 hours, saved on this Mac
+      FanCheck.swift                   The three-speed fan check
       Airflow.swift                    Works out where air goes and how warm it gets
       ThermalCurve.swift               Piecewise-linear curve presets and evaluator
       FanController.swift              Adaptive polling, serial write queue, cooldown, safety, prefs
@@ -80,6 +85,9 @@ Sources/
       Readouts.swift                   Fan speed and status
       HistoryRibbon.swift              Last 90 seconds as a ribbon
       CurveEditorView.swift            4-point response curve editor
+      AutomationSettings.swift         App rules and time controls in Settings
+      BusyAppsView.swift               The busy apps list
+      SavedCurvesMenu.swift            Choose, name, add and remove curves
       AirView.swift                    Draws the moving air with Metal
       BoardView.swift                  Board layout, circuits, chips, fins and battery cells
       CurveMenu.swift                  In-window menu for the temperature the curve follows
@@ -102,6 +110,7 @@ docs/
 - [ADR-002: Native Liquid Glass tachometer and motion system](decisions/ADR-002-liquid-glass-tachometer-and-motion.md) (superseded)
 - [ADR-003: The vent interface](decisions/ADR-003-vent-interface.md) (superseded)
 - [ADR-004: The wind tunnel interface](decisions/ADR-004-wind-tunnel-interface.md)
+- [ADR-005: Working by itself](decisions/ADR-005-automation.md)
 
 ## Requirements
 

@@ -11,7 +11,10 @@ struct PopoverView: View {
     let onOpenMainWindow: () -> Void
     let onQuit: () -> Void
 
-    static let size = CGSize(width: 340, height: 300)
+    /// Taller when there are curves to switch between.
+    static func size(for controller: FanController) -> CGSize {
+        CGSize(width: 340, height: controller.curves.count > 1 ? 338 : 300)
+    }
 
     @State private var draftRPM: Double?
 
@@ -28,6 +31,8 @@ struct PopoverView: View {
 
             ModeBar(controller: controller, compact: true)
 
+            if controller.curves.count > 1 { curves }
+
             HStack(spacing: 16) {
                 Button(cooling ? "Stop cooling, \(controller.cooldownSecondsRemaining) s" : "Cool down for 60 s") {
                     controller.triggerCooldown(seconds: 60)
@@ -43,7 +48,31 @@ struct PopoverView: View {
             .padding(.horizontal, 18)
             .frame(height: 42)
         }
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: Self.size(for: controller).width, height: Self.size(for: controller).height)
         .background(Skin.body)
+    }
+
+    private var curves: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(controller.curves) { curve in
+                    let selected = controller.mode == .custom && !cooling && !controller.isHoldingSpeed
+                        && curve.id == controller.activeCurveID
+                    Button { controller.useCurve(curve.id) } label: {
+                        Text(curve.name)
+                            .font(.vane(12, .semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                    }
+                    .buttonStyle(ChipStyle(selected: selected))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .disabled(!controller.canUse(.custom))
+                }
+            }
+            .padding(.horizontal, 18)
+        }
+        .frame(height: 38)
+        .background(Skin.frame.opacity(0.12))
     }
 }

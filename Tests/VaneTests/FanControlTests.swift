@@ -19,6 +19,8 @@ private final class FakeMac: FanHardware, FanWriting, @unchecked Sendable {
     /// How long the helper takes to change a speed.
     var writeDelay: TimeInterval = 0
     var writesFail = false
+    /// The fan never gets past this.
+    var limit = Double.infinity
     private var _writes = 0
     let fanCount: Int
 
@@ -44,7 +46,7 @@ private final class FakeMac: FanHardware, FanWriting, @unchecked Sendable {
     func readFans() -> [FanState] {
         (0..<fanCount).map { id in
             let target = locked { targets[id] }
-            return FanState(id: id, label: "Fan \(id)", currentRPM: target ?? 0, targetRPM: target ?? 1000, minRPM: 1000, maxRPM: 5000, isManual: target != nil)
+            return FanState(id: id, label: "Fan \(id)", currentRPM: min(limit, target ?? 0), targetRPM: target ?? 1000, minRPM: 1000, maxRPM: 5000, isManual: target != nil)
         }
     }
     func readThermalSensors() -> [ThermalSensor] {
@@ -92,7 +94,7 @@ private final class FakeMac: FanHardware, FanWriting, @unchecked Sendable {
 
 @MainActor
 final class FanControlTests: XCTestCase {
-    private let keys = ["vane.mode", "vane.customCurve", "vane.autoSafetyOverride", "vane.autoOnBattery", "vane.curveSensorSource"]
+    private let keys = ["vane.mode", "vane.customCurve", "vane.autoSafetyOverride", "vane.autoOnBattery", "vane.curveSensorSource", "vane.curves", "vane.activeCurve", "vane.appRules", "vane.quietHours", "vane.fanCheck"]
 
     override func setUp() async throws { clear() }
     override func tearDown() async throws { clear() }
@@ -342,9 +344,10 @@ final class FanControlTests: XCTestCase {
             clear()
             let mac = FakeMac(fans: round % 2 + 1)
             let controller = make(mac)
+            controller.appRules = [resolve]
             var log: [String] = []
             for _ in 0..<40 {
-                let action = Int.random(in: 0..<10, using: &random)
+                let action = Int.random(in: 0..<14, using: &random)
                 log.append("\(action)")
                 switch action {
                 case 0: controller.select(.auto)
@@ -355,13 +358,19 @@ final class FanControlTests: XCTestCase {
                 case 5: controller.triggerCooldown()
                 case 6: controller.updateCurvePoint(id: .random(in: 0..<4, using: &random), temperature: .random(in: 0...130, using: &random), fanFraction: .random(in: -1...2, using: &random))
                 case 7: controller.handleSystemWake()
+                case 9: controller.setRunningApps(Bool.random(using: &random) ? ["resolve"] : [])
+                case 10: controller.quietHours = QuietHours(isOn: .random(using: &random), start: 0, end: 1440)
+                case 11: controller.startFanCheck()
+                case 12: controller.stopFanCheck()
                 case 8: mac.temperature = .random(in: 35...99, using: &random)
                 default: controller.sample()
                 }
                 await controller.finishWrites()
                 let state = "round \(round): \(log.joined(separator: " "))"
                 for id in 0..<mac.fanCount {
-                    if controller.cooldownSecondsRemaining > 0 || controller.mode == .boost {
+                    if let check = controller.fanCheck {
+                        XCTAssertEqual(mac.target(id), 1000 + 4000 * check.fraction, state)
+                    } else if controller.cooldownSecondsRemaining > 0 || controller.mode == .boost {
                         XCTAssertEqual(mac.target(id), 5000, state)
                     } else if controller.mode == .auto {
                         XCTAssertNil(mac.target(id), state)
@@ -384,6 +393,264 @@ final class FanControlTests: XCTestCase {
         XCTAssertEqual(decode(42), 42)
         XCTAssertNil(decode(.nan))
         XCTAssertNil(decode(.infinity))
+    }
+
+    // MARK: - App rules and quiet hours
+
+    private let resolve = AppRule(id: "resolve", name: "Resolve", path: "", mode: .boost)
+    private let music = AppRule(id: "music", name: "Music", path: "", mode: .silent)
+
+    private func at(_ hour: Int, _ minute: Int = 0) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 26, hour: hour, minute: minute))!
+    }
+
+    func testARuleRunsWhileItsAppIsOpenAndThenGoesBack() async {
+        let mac = FakeMac(fans: 1)
+        let controller = make(mac)
+        controller.appRules = [resolve, music]
+        controller.select(.silent)
+        controller.setRunningApps(["resolve", "music"])
+        await controller.finishWrites()
+        XCTAssertEqual(controller.mode, .boost, "The first rule in the list wins")
+        XCTAssertEqual(mac.target(0), 5000)
+        XCTAssertEqual(controller.activeAutomation, .app(resolve))
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "vane.mode"), "silent", "The next launch must start from the user's choice")
+        controller.setRunningApps([])
+        XCTAssertEqual(controller.mode, .silent)
+        XCTAssertNil(controller.activeAutomation)
+    }
+
+    func testARuleGivesBackAHeldSpeed() async {
+        let mac = FakeMac()
+        let controller = make(mac)
+        controller.appRules = [resolve]
+        controller.setTargetRPM(2200, forFan: 0)
+        controller.setRunningApps(["resolve"])
+        await controller.finishWrites()
+        XCTAssertEqual(mac.target(1), 5000)
+        controller.setRunningApps([])
+        await controller.finishWrites()
+        XCTAssertEqual(mac.target(0), 2200)
+        XCTAssertNil(mac.target(1), "macOS was running this one")
+        XCTAssertTrue(controller.isHoldingSpeed)
+    }
+
+    func testTheUserOverrulesARule() async {
+        let controller = make(FakeMac())
+        controller.appRules = [resolve]
+        controller.setRunningApps(["resolve"])
+        controller.select(.silent)
+        controller.sample()
+        XCTAssertEqual(controller.mode, .silent)
+        XCTAssertNil(controller.activeAutomation)
+        controller.setRunningApps([])
+        XCTAssertEqual(controller.mode, .silent, "Closing the app must not undo the user's choice")
+        controller.setRunningApps(["resolve"])
+        XCTAssertEqual(controller.mode, .boost, "It works again next time")
+    }
+
+    func testQuietHoursStartAndEnd() async {
+        let controller = make(FakeMac())
+        var now = at(21, 59)
+        controller.clock = { now }
+        controller.select(.custom)
+        controller.quietHours = QuietHours(isOn: true)
+        XCTAssertEqual(controller.mode, .custom)
+        now = at(22)
+        controller.sample()
+        XCTAssertEqual(controller.mode, .silent)
+        controller.appRules = [resolve]
+        controller.setRunningApps(["resolve"])
+        XCTAssertEqual(controller.mode, .boost, "An open app comes before quiet hours")
+        controller.setRunningApps([])
+        XCTAssertEqual(controller.mode, .silent)
+        now = at(7)
+        controller.sample()
+        XCTAssertEqual(controller.mode, .custom)
+    }
+
+    func testQuietHoursPastMidnight() {
+        let night = QuietHours(isOn: true)
+        XCTAssertTrue(night.contains(minute: 23 * 60) && night.contains(minute: 0) && night.contains(minute: 6 * 60 + 59))
+        XCTAssertFalse(night.contains(minute: 7 * 60) || night.contains(minute: 12 * 60))
+        let day = QuietHours(isOn: true, start: 9 * 60, end: 17 * 60)
+        XCTAssertTrue(day.contains(minute: 9 * 60))
+        XCTAssertFalse(day.contains(minute: 17 * 60) || day.contains(minute: 2))
+        XCTAssertFalse(QuietHours(isOn: true, start: 60, end: 60).contains(minute: 60))
+    }
+
+    func testHeatStillWinsDuringQuietHours() async {
+        let mac = FakeMac(fans: 1)
+        let controller = make(mac)
+        var alerts = 0
+        controller.onHeatHandback = { _ in alerts += 1 }
+        controller.clock = { self.at(23) }
+        controller.quietHours = QuietHours(isOn: true)
+        XCTAssertEqual(controller.mode, .silent)
+        mac.temperature = 95
+        for _ in 0..<5 { controller.sample() }
+        await controller.finishWrites()
+        XCTAssertEqual(controller.mode, .auto)
+        XCTAssertNil(mac.target(0))
+        XCTAssertEqual(alerts, 1, "One alert, not one for every reading")
+    }
+
+    func testRulesNeverAskForAPasswordOrFightTheBatterySetting() async {
+        let locked = FakeMac(installed: false)
+        let controller = make(locked)
+        controller.appRules = [resolve]
+        controller.setRunningApps(["resolve"])
+        controller.sample()
+        await controller.finishWrites()
+        XCTAssertEqual(locked.prompts, 0)
+        XCTAssertEqual(controller.mode, .auto)
+
+        var onBattery = false
+        let mac = FakeMac()
+        let portable = FanController(batteryPower: { onBattery }, hardware: mac, writer: mac)
+        portable.autoOnBattery = true
+        portable.setRunningApps(["resolve"])
+        XCTAssertEqual(portable.mode, .boost)
+        onBattery = true
+        portable.sample()
+        XCTAssertEqual(portable.mode, .auto)
+        onBattery = false
+        portable.sample()
+        XCTAssertEqual(portable.mode, .boost)
+    }
+
+    func testACoolDownFinishesBeforeARuleApplies() async {
+        let mac = FakeMac(fans: 1)
+        let controller = make(mac)
+        controller.appRules = [music]
+        controller.triggerCooldown()
+        controller.setRunningApps(["music"])
+        await controller.finishWrites()
+        XCTAssertEqual(mac.target(0), 5000)
+        controller.cancelCooldown(restorePrevious: true)
+        controller.sample()
+        XCTAssertEqual(controller.mode, .silent)
+    }
+
+    // MARK: - Fan check
+
+    private func runCheck(_ mac: FakeMac, _ controller: FanController) async {
+        var now = at(12)
+        controller.clock = { now }
+        controller.startFanCheck()
+        for _ in 0..<60 where controller.fanCheck != nil {
+            await controller.finishWrites()
+            now += 1.5
+            controller.sample()
+        }
+        await controller.finishWrites()
+        XCTAssertNil(controller.fanCheck)
+    }
+
+    func testFanCheckTellsAGoodFanFromABadOne() async throws {
+        let mac = FakeMac()
+        let controller = make(mac)
+        controller.setTargetRPM(2200, forFan: nil)
+        await runCheck(mac, controller)
+        let good = try XCTUnwrap(controller.lastFanCheck)
+        XCTAssertTrue(good.isGood)
+        XCTAssertEqual(good.readings.count, 6)
+        XCTAssertEqual(mac.target(0), 2200, "It goes back to what it was doing")
+
+        mac.limit = 3000
+        await runCheck(mac, controller)
+        XCTAssertFalse(controller.lastFanCheck!.isGood)
+        mac.limit = 0
+        controller.select(.auto)
+        await runCheck(mac, controller)
+        XCTAssertTrue(controller.lastFanCheck!.summary.contains("didn’t spin"))
+        XCTAssertNil(mac.target(0))
+    }
+
+    func testFanCheckStopsForHeatAndForTheUser() async {
+        let mac = FakeMac(fans: 1)
+        let controller = make(mac)
+        controller.startFanCheck()
+        await controller.finishWrites()
+        mac.temperature = 95
+        controller.sample()
+        await controller.finishWrites()
+        XCTAssertNil(controller.fanCheck)
+        XCTAssertNil(mac.target(0))
+        XCTAssertNil(controller.lastFanCheck)
+        mac.temperature = 50
+        controller.startFanCheck()
+        controller.select(.boost)
+        await controller.finishWrites()
+        XCTAssertNil(controller.fanCheck)
+        XCTAssertEqual(mac.target(0), 5000)
+    }
+
+    // MARK: - Saved curves
+
+    func testCurvesAreKeptApartAndSurviveARestart() async {
+        let old = [CurvePoint(id: 0, temperature: 40, fanFraction: 0.2), CurvePoint(id: 1, temperature: 90, fanFraction: 0.9)]
+        UserDefaults.standard.set(try! JSONEncoder().encode(old), forKey: "vane.customCurve")
+        let controller = make(FakeMac())
+        XCTAssertEqual(controller.customCurve, old, "A curve from an earlier version is kept")
+        let first = controller.activeCurveID
+        controller.addCurve()
+        controller.renameCurve(controller.activeCurveID, to: "Night")
+        controller.updateCurvePoint(id: 1, temperature: 90, fanFraction: 0.5)
+        let again = make(FakeMac())
+        XCTAssertEqual(again.curves.map(\.name), ["My curve", "Night"])
+        XCTAssertEqual(again.customCurve.last?.fanFraction, 0.5)
+        again.useCurve(first)
+        XCTAssertEqual(again.customCurve, old)
+        XCTAssertEqual(again.mode, .custom)
+        again.removeCurve(first)
+        again.removeCurve(again.activeCurveID)
+        XCTAssertEqual(again.curves.map(\.name), ["Night"], "The last one cannot be removed")
+        XCTAssertEqual(again.customCurve.last?.fanFraction, 0.5)
+    }
+
+    // MARK: - Busy apps, the day and the chip
+
+    func testBusyAppsFindsWorkAndGroupsHelpers() {
+        XCTAssertEqual(BusyApps.app(at: "/Applications/Chrome.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"), "/Applications/Chrome.app")
+        XCTAssertEqual(BusyApps.name(of: "/Applications/Chrome.app"), "Chrome")
+        let reader = BusyApps()
+        XCTAssertTrue(reader.measure().isEmpty)
+        let end = Date().addingTimeInterval(0.5)
+        var x = 0.0
+        while Date() < end { x += sin(x) }
+        let mine = reader.measure().filter { $0.name.contains("xctest") || $0.name == "Xcode" }.map(\.percent).reduce(0, +)
+        XCTAssertGreaterThan(mine, 70)
+        XCTAssertLessThan(mine, 130, "One busy thread is one core")
+    }
+
+    func testTheDayIsKeptForTwentyFourHoursAndSaved() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("vane-\(UUID().uuidString)/day.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let start = at(8)
+        var day = DayHistory(url: url, now: start)
+        let app = BusyApp(id: "x", name: "Resolve", percent: 90)
+        for reading in 0..<(26 * 60 * 2) {
+            _ = day.add(temperature: reading % 2 == 0 ? 50 : 70, rpm: reading % 2 == 0 ? 1000 : 3000, app: app, at: start.addingTimeInterval(Double(reading) * 30))
+        }
+        day.finish()
+        let end = start.addingTimeInterval(26 * 3600)
+        let again = DayHistory(url: url, now: end)
+        XCTAssertEqual(again.minutes.count, 1440, accuracy: 1)
+        XCTAssertEqual(again.minutes.last?.maxTemp, 70)
+        XCTAssertEqual(again.minutes.last?.averageRPM, 2000)
+        XCTAssertEqual(again.minutes.last?.app, "Resolve")
+        XCTAssertTrue(DayHistory(url: url, now: end.addingTimeInterval(48 * 3600)).minutes.isEmpty)
+        try Data("broken".utf8).write(to: url)
+        XCTAssertTrue(DayHistory(url: url, now: end).minutes.isEmpty)
+    }
+
+    func testChipIsRead() {
+        let chip = ChipInfo.current
+        print("chip: \(chip)")
+        XCTAssertEqual(ChipInfo.shortName("Apple M5 Pro"), "M5 Pro")
+        XCTAssertNil(ChipInfo.shortName("Intel(R) Core(TM) i7"))
+        XCTAssertFalse(chip.cpuCores.isEmpty)
     }
 
     // MARK: - History

@@ -380,6 +380,14 @@ enum PartArt {
         context.stroke(face, with: .color(.white.opacity(0.28)), lineWidth: 1)
     }
 
+    /// Two rows of cores. No row gets more than can still be told apart.
+    static func split(_ cores: [Int], otherwise: (Int, Int)) -> (Int, Int) {
+        let most = 24
+        guard let first = cores.first else { return otherwise }
+        if cores.count > 1 { return (min(most, first), min(most, cores.dropFirst().reduce(0, +))) }
+        return (min(most, (first + 1) / 2), min(most, first / 2))
+    }
+
     /// A chip package with solder pads round the rim and a die showing its blocks.
     static func chip(_ id: String, _ frame: CGRect, corner: CGFloat, unit u: CGFloat, celsius: Double, in context: inout GraphicsContext) {
         let shape = Path(roundedRect: frame, cornerRadius: corner)
@@ -407,7 +415,9 @@ enum PartArt {
         // Blocks sit along the top and bottom of the die, leaving the middle clear for the reading.
         let ink = Heat.ink(on: celsius)
         func row(_ count: Int, top: CGFloat, height: CGFloat) {
-            let gap = 2.5 * u
+            guard count > 0 else { return }
+            // Large chips have many cores, so the gaps narrow with them.
+            let gap = min(2.5 * u, die.width / CGFloat(count) * 0.22)
             let inner = die.insetBy(dx: 4 * u, dy: 4 * u)
             let width = (inner.width - gap * CGFloat(count - 1)) / CGFloat(count)
             for index in 0..<count {
@@ -418,11 +428,14 @@ enum PartArt {
         }
         switch id {
         case "cpu":
-            row(4, top: die.minY + 4 * u, height: 15 * u)
-            row(6, top: die.maxY - 14 * u, height: 10 * u)
+            // Faster cores above, the others below.
+            let cores = split(ChipInfo.current.cpuCores, otherwise: (4, 6))
+            row(cores.0, top: die.minY + 4 * u, height: 15 * u)
+            row(cores.1, top: die.maxY - 14 * u, height: 10 * u)
         case "gpu":
-            row(8, top: die.minY + 4 * u, height: 8 * u)
-            row(8, top: die.maxY - 12 * u, height: 8 * u)
+            let cores = split(ChipInfo.current.gpuCores.map { [$0] } ?? [], otherwise: (8, 8))
+            row(cores.0, top: die.minY + 4 * u, height: 8 * u)
+            row(cores.1, top: die.maxY - 12 * u, height: 8 * u)
         default:
             row(2, top: die.minY + 4 * u, height: 8 * u)
             row(5, top: die.maxY - 11 * u, height: 7 * u)

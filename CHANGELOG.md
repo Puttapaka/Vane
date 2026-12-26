@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.0
+
+Vane now shows why your Mac is hot, and can deal with it by itself.
+
+- **Busy apps:** see which apps are working hardest, next to how hot your Mac is.
+- **App modes:** choose a mode for an app, such as Boost for a video editor. Vane goes back to your mode when the app closes.
+- **Quiet hours:** keep the fan in Silent at night. Heat protection still works.
+- **Heat alerts:** get a notification when Vane hands the fan back because of heat. Turn it on in Settings.
+- **Saved curves:** keep up to six fan curves, and switch between them from the menu bar.
+- **Today:** the last 24 hours of heat and fan speed, with the app that was working hardest.
+- **Fan check:** run the fan at three speeds to see if it reaches them.
+- The board shows your own chip's name and cores.
+- Settings has three pages: General, Automatic and Fan.
+- Opening a second copy of Vane, for example after an update, closes the first, so two copies never fight over the fan.
+
 ## 1.1.0
 
 A new design. Vane now shows the air moving through your Mac.

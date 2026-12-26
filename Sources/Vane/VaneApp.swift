@@ -14,6 +14,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settingsWindow: NSWindow?
     private var statusBar: StatusBarController?
     private var wakeObserver: NSObjectProtocol?
+    private var appWatcher: AppWatcher?
     private var stopSignals: [DispatchSourceSignal] = []
 
     static func main() {
@@ -25,6 +26,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        quitOtherCopies()
         setupMainMenu()
         createMainWindow()
 
@@ -60,6 +62,10 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
+        appWatcher = AppWatcher(controller: controller)
+        HeatAlerts.shared.start()
+        controller.onHeatHandback = { HeatAlerts.shared.send($0) }
+
         // Being told to stop from outside must hand the fan back too. A handler is needed, or the signal ends the app
         // at once; ignoring it instead would be inherited by the helper and the password prompt.
         for number in [SIGTERM, SIGINT, SIGHUP] {
@@ -71,6 +77,14 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         showMainWindow()
+    }
+
+    /// Two copies would fight over the fan, for example while updating. The one just opened stays.
+    private func quitOtherCopies() {
+        guard let id = Bundle.main.bundleIdentifier else { return }
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: id) where copy != .current {
+            copy.terminate()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -85,6 +99,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
+        appWatcher?.stop()
         statusBar?.invalidate()
         controller.handleQuit()
     }

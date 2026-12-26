@@ -46,7 +46,8 @@ public final class FanController {
     public var mode: FanMode {
         didSet {
             guard oldValue != mode else { return }
-            UserDefaults.standard.set(mode.rawValue, forKey: Keys.mode)
+            // What Vane chose by itself is not the user's choice, so the next launch must not start from it.
+            if !isAutomating { UserDefaults.standard.set(mode.rawValue, forKey: Keys.mode) }
             onMenuBarNeedsUpdate?()
             guard !isSettingModeSilently else { return }
             heldTargets.removeAll()
@@ -57,8 +58,8 @@ public final class FanController {
 
     public var customCurve: [CurvePoint] {
         didSet {
-            persistCurve()
-            if cooldownSecondsRemaining > 0 {
+            if let index = curves.firstIndex(where: { $0.id == activeCurveID }) { curves[index].points = customCurve }
+            if hasTemporaryControl {
                 // Keep cooling at full speed; the edited curve takes over when it ends.
                 heldTargets.removeAll()
             } else if mode == .custom {
@@ -102,7 +103,7 @@ public final class FanController {
     public var curveSensorSource: CurveSensorSource {
         didSet {
             UserDefaults.standard.set(curveSensorSource.rawValue, forKey: Keys.curveSensorSource)
-            if mode == .custom && followsCurve && cooldownSecondsRemaining == 0 {
+            if mode == .custom && followsCurve && !hasTemporaryControl {
                 applyCurveSpeed(points: customCurve)
             }
         }
@@ -116,7 +117,7 @@ public final class FanController {
         didSet {
             UserDefaults.standard.set(autoOnBattery, forKey: Keys.autoOnBattery)
             batteryOverride = false
-            if autoOnBattery && batteryPower() == true && mode != .auto && cooldownSecondsRemaining == 0 {
+            if autoOnBattery && batteryPower() == true && mode != .auto && !hasTemporaryControl {
                 resetToAuto()
             }
         }
@@ -128,6 +129,68 @@ public final class FanController {
             onDockIconVisibilityChanged?(hideDockIcon)
         }
     }
+
+    // MARK: - Working by itself
+
+    /// Modes to use while an app is open. When several are open, the first in the list wins.
+    public var appRules: [AppRule] {
+        didSet {
+            save(appRules, Keys.appRules)
+            updateAutomation()
+        }
+    }
+
+    public var quietHours: QuietHours {
+        didSet {
+            save(quietHours, Keys.quietHours)
+            updateAutomation()
+        }
+    }
+
+    /// What applies right now, even if the user has since chosen something else.
+    private var automation: Automation?
+    /// How the fan was run before. Nil once the user, the battery or heat has overruled the automation.
+    private var beforeAutomation: Baseline?
+    /// What Vane is doing by itself at the moment.
+    public var activeAutomation: Automation? { beforeAutomation == nil ? nil : automation }
+    private var isAutomating = false
+    private var runningApps: Set<String> = []
+    /// Replaced in tests.
+    var clock: () -> Date = Date.init
+
+    private struct Baseline {
+        let mode: FanMode
+        let held: [Int: Double]
+        let othersFollowCurve: Bool
+    }
+
+    // MARK: - Saved curves
+
+    public private(set) var curves: [SavedCurve] {
+        didSet { save(curves, Keys.curves) }
+    }
+    public private(set) var activeCurveID: UUID {
+        didSet { UserDefaults.standard.set(activeCurveID.uuidString, forKey: Keys.activeCurve) }
+    }
+
+    // MARK: - Fan check, busy apps and the day
+
+    public private(set) var fanCheck: FanCheck?
+    public private(set) var lastFanCheck: FanCheckResult? {
+        didSet { if let lastFanCheck { save(lastFanCheck, Keys.fanCheck) } }
+    }
+    public private(set) var busyApps: [BusyApp] = []
+    public private(set) var day: [DayMinute] = []
+    private var dayHistory: DayHistory
+    private let busyAppsReader = BusyApps()
+    private var lastAppLook: Date = .distantPast
+
+    /// The speed a cool down or fan check needs right now. Until it ends, nothing else may change the fan.
+    private var temporaryFraction: Double? { cooldownSecondsRemaining > 0 ? 1 : fanCheck?.fraction }
+    private var hasTemporaryControl: Bool { temporaryFraction != nil }
+
+    /// Called when heat makes Vane hand the fan back.
+    public var onHeatHandback: ((String) -> Void)?
 
     /// Instant UI sync callbacks wired by the app delegate (avoids polling delay).
     public var onMenuBarNeedsUpdate: (() -> Void)?
@@ -186,6 +249,7 @@ public final class FanController {
         if cooldownSecondsRemaining > 0 {
             return "Cooling at full speed, \(cooldownSecondsRemaining) s left"
         }
+        if let fanCheck { return "Checking the \(noun), step \(fanCheck.step + 1) of \(FanCheck.steps.count)" }
         guard let fan = fans.first else { return mode.summary }
         if mode == .auto {
             return fan.currentRPM < 200 ? "macOS will start \(fans.count > 1 ? "them" : "it") when needed" : "macOS is controlling the \(noun)"
@@ -208,14 +272,20 @@ public final class FanController {
     }
 
     public var pollingTier: PollingTier {
-        if isWindowVisible || cooldownSecondsRemaining > 0 { return .active }
+        if isWindowVisible || hasTemporaryControl { return .active }
         if isPopoverOpen { return .popover }
         return .background
     }
 
     private enum Keys {
         static let mode = "vane.mode"
+        /// Used up to version 1.1, which had a single curve.
         static let curve = "vane.customCurve"
+        static let curves = "vane.curves"
+        static let activeCurve = "vane.activeCurve"
+        static let appRules = "vane.appRules"
+        static let quietHours = "vane.quietHours"
+        static let fanCheck = "vane.fanCheck"
         static let restoreAutoOnQuit = "vane.restoreAutoOnQuit"
         static let showMenuBarMetrics = "vane.showMenuBarMetrics"
         static let temperatureUnit = "vane.temperatureUnit"
@@ -232,7 +302,6 @@ public final class FanController {
     private var ringBuffer = RingBuffer<TelemetrySample>(capacity: 120)
     private var timer: DispatchSourceTimer?
     private var cooldownTimer: DispatchSourceTimer?
-    private var previousModeBeforeCooldown: FanMode = .auto
     private var simTick: Double = 0
     /// VANE_PREVIEW_HEAT adds degrees to simulated readings, for checking hot states.
     private let previewHeat = Double(ProcessInfo.processInfo.environment["VANE_PREVIEW_HEAT"] ?? "") ?? 0
@@ -263,14 +332,15 @@ public final class FanController {
     private let batteryPower: () -> Bool?
 
     public convenience init() {
-        self.init(batteryPower: Self.isOnBatteryPower, hardware: SMCClient(), writer: PrivilegedWriter())
+        self.init(batteryPower: Self.isOnBatteryPower, hardware: SMCClient(), writer: PrivilegedWriter(), dayURL: DayHistory.defaultURL)
     }
 
     init(
         batteryPower: @escaping () -> Bool?,
         simulate: Bool = false,
         hardware: any FanHardware = SMCClient(),
-        writer: any FanWriting = PrivilegedWriter()
+        writer: any FanWriting = PrivilegedWriter(),
+        dayURL: URL? = nil
     ) {
         self.batteryPower = batteryPower
         self.smc = hardware
@@ -282,13 +352,27 @@ public final class FanController {
             self.mode = .auto
         }
 
-        if let data = defaults.data(forKey: Keys.curve),
-           let decoded = try? JSONDecoder().decode([CurvePoint].self, from: data),
-           decoded.count >= 2 {
-            self.customCurve = decoded
-        } else {
-            self.customCurve = ThermalCurve.defaultPoints
+        func load<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
+            defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
         }
+        var savedCurves = (load([SavedCurve].self, Keys.curves) ?? []).filter { $0.points.count >= 2 }
+        if savedCurves.isEmpty {
+            let old = load([CurvePoint].self, Keys.curve).flatMap { $0.count >= 2 ? $0 : nil }
+            savedCurves = [SavedCurve(name: "My curve", points: old ?? ThermalCurve.defaultPoints)]
+        }
+        let activeID = defaults.string(forKey: Keys.activeCurve).flatMap(UUID.init(uuidString:))
+        let active = savedCurves.first { $0.id == activeID } ?? savedCurves[0]
+        self.curves = savedCurves
+        self.activeCurveID = active.id
+        self.customCurve = active.points
+        self.appRules = load([AppRule].self, Keys.appRules) ?? []
+        self.quietHours = load(QuietHours.self, Keys.quietHours) ?? QuietHours()
+        self.lastFanCheck = load(FanCheckResult.self, Keys.fanCheck)
+        let isPreview = ProcessInfo.processInfo.environment["VANE_PREVIEW"] != nil
+        var savedDay = DayHistory(url: isPreview ? nil : dayURL)
+        if isPreview { savedDay.fillWithSample(now: Date()) }
+        self.dayHistory = savedDay
+        self.day = savedDay.minutes
 
         if defaults.object(forKey: Keys.restoreAutoOnQuit) == nil {
             self.restoreAutoOnQuit = true
@@ -383,9 +467,8 @@ public final class FanController {
         guard canUse(newMode) else { return }
         beginUserAction()
         defer { isUserAction = false }
-        if cooldownSecondsRemaining > 0 {
-            cancelCooldown(restorePrevious: false)
-        }
+        beforeAutomation = nil
+        stopTemporaryControl()
         heldTargets.removeAll()
         lastCurveEvalTemp = nil
         safetyTriggeredMessage = nil
@@ -405,8 +488,8 @@ public final class FanController {
             cancelCooldown(restorePrevious: true)
             return
         }
-        previousModeBeforeCooldown = mode
         guard seconds > 0 else { return }
+        fanCheck = nil
         beginUserAction()
         defer { isUserAction = false }
         cooldownGeneration += 1
@@ -439,17 +522,162 @@ public final class FanController {
         cooldownTimer = nil
         cooldownSecondsRemaining = 0
         if restorePrevious {
-            if previousModeBeforeCooldown == .auto {
-                resetToAuto()
-            } else if manualOverrideActive {
-                restoreHeldTargets()
-            } else {
-                // The mode itself never changed, so re-apply its speed explicitly.
-                lastCurveEvalTemp = nil
-                applyCurrentMode()
-            }
+            resumeMode()
         }
         rescheduleTimer()
+    }
+
+    /// After a cool down or fan check. The mode itself never changed, so only its speed needs setting again.
+    private func resumeMode() {
+        if manualOverrideActive {
+            restoreHeldTargets()
+        } else {
+            lastCurveEvalTemp = nil
+            applyCurrentMode()
+        }
+    }
+
+    private func stopTemporaryControl() {
+        fanCheck = nil
+        if cooldownSecondsRemaining > 0 { cancelCooldown(restorePrevious: false) }
+    }
+
+    // MARK: - Fan check
+
+    /// Runs the fan at three speeds, then goes back to what it was doing.
+    public func startFanCheck() {
+        guard fanCheck == nil, !fans.isEmpty else { return }
+        beginUserAction()
+        defer { isUserAction = false }
+        lastErrorMessage = nil
+        stopTemporaryControl()
+        let check = FanCheck(stepStarted: clock())
+        fanCheck = check
+        runFans(atFraction: check.fraction)
+        rescheduleTimer()
+    }
+
+    public func stopFanCheck() {
+        guard fanCheck != nil else { return }
+        fanCheck = nil
+        resumeMode()
+        rescheduleTimer()
+    }
+
+    private func advanceFanCheck() {
+        guard var check = fanCheck else { return }
+        if hasTemperatures && primaryTemperature >= 92 {
+            stopFanCheck()
+            lastErrorMessage = "Your Mac got too hot, so Vane stopped the fan check. Try again when it has cooled."
+            return
+        }
+        if !pending.fans.isEmpty {
+            // Still waiting, perhaps for a password. That is not the fan's fault.
+            check.stepStarted = clock()
+            fanCheck = check
+            return
+        }
+        let step = check.step
+        if let result = check.advance(fans: fans, now: clock()) {
+            lastFanCheck = result
+            stopFanCheck()
+            return
+        }
+        fanCheck = check
+        if check.step != step { runFans(atFraction: check.fraction) }
+    }
+
+    // MARK: - Working by itself
+
+    /// The bundle identifiers of all open apps.
+    public func setRunningApps(_ ids: Set<String>) {
+        guard ids != runningApps else { return }
+        runningApps = ids
+        updateAutomation()
+    }
+
+    /// Without fan access an automatic change could only end in a password request nobody asked for.
+    public var canAutomate: Bool { hardwareStatus.isSimulated || isPasswordlessEnabled }
+
+    private func wantedAutomation() -> Automation? {
+        guard canAutomate else { return nil }
+        // The battery setting is about saving power, so it comes first.
+        if autoOnBattery && batteryPower() == true { return nil }
+        if let rule = appRules.first(where: { runningApps.contains($0.id) && canUse($0.mode) }) { return .app(rule) }
+        if quietHours.isOn, canUse(.silent), quietHours.contains(clock()) { return .quietHours(quietHours) }
+        return nil
+    }
+
+    private func updateAutomation() {
+        // A cool down or fan check finishes first; the next reading picks this up.
+        guard !hasTemporaryControl else { return }
+        let next = wantedAutomation()
+        guard next != automation else { return }
+        if next != nil && beforeAutomation == nil {
+            beforeAutomation = Baseline(mode: mode, held: heldTargets, othersFollowCurve: othersFollowCurve)
+        }
+        automation = next
+        if let next {
+            changeMode(to: next.mode)
+        } else if let before = beforeAutomation {
+            beforeAutomation = nil
+            if before.held.isEmpty {
+                changeMode(to: before.mode)
+            } else {
+                isAutomating = true
+                isSettingModeSilently = true
+                mode = before.mode
+                isSettingModeSilently = false
+                isAutomating = false
+                heldTargets = before.held
+                othersFollowCurve = before.othersFollowCurve
+                restoreHeldTargets()
+            }
+        }
+    }
+
+    private func changeMode(to newMode: FanMode) {
+        isAutomating = true
+        defer { isAutomating = false }
+        heldTargets.removeAll()
+        lastCurveEvalTemp = nil
+        if mode == newMode { applyCurrentMode() } else { mode = newMode }
+    }
+
+    // MARK: - Saved curves
+
+    /// Shows a curve, and runs it if Custom is on.
+    public func chooseCurve(_ id: UUID) {
+        guard id != activeCurveID, let curve = curves.first(where: { $0.id == id }) else { return }
+        activeCurveID = id
+        customCurve = curve.points
+    }
+
+    /// Chooses a curve and lets it run the fan.
+    public func useCurve(_ id: UUID) {
+        chooseCurve(id)
+        select(.custom)
+    }
+
+    /// Adds a copy of the current curve and chooses it.
+    public func addCurve() {
+        guard curves.count < SavedCurve.most else { return }
+        let names = Set(curves.map(\.name))
+        let number = (2...).first { !names.contains("Curve \($0)") } ?? 2
+        let curve = SavedCurve(name: "Curve \(number)", points: customCurve)
+        curves.append(curve)
+        activeCurveID = curve.id
+    }
+
+    public func renameCurve(_ id: UUID, to name: String) {
+        guard let index = curves.firstIndex(where: { $0.id == id }) else { return }
+        curves[index].name = String(name.prefix(24))
+    }
+
+    public func removeCurve(_ id: UUID) {
+        guard curves.count > 1, let index = curves.firstIndex(where: { $0.id == id }) else { return }
+        if id == activeCurveID { chooseCurve(curves[index == 0 ? 1 : index - 1].id) }
+        curves.removeAll { $0.id == id }
     }
 
     /// Adds fan access, or replaces an outdated helper.
@@ -503,6 +731,8 @@ public final class FanController {
 
     /// Shows Auto without writing to the fan, for when Vane has no access and macOS is in charge.
     private func stopControlling(message: String?) {
+        beforeAutomation = nil
+        fanCheck = nil
         cancelCooldown(restorePrevious: false)
         heldTargets.removeAll()
         lastWrittenTargets.removeAll()
@@ -575,9 +805,8 @@ public final class FanController {
         beginUserAction()
         defer { isUserAction = false }
         lastErrorMessage = nil
-        if cooldownSecondsRemaining > 0 {
-            cancelCooldown(restorePrevious: false)
-        }
+        beforeAutomation = nil
+        stopTemporaryControl()
         safetyTriggeredMessage = nil
         noteFansBeforeHolding()
         let targets: [Int]
@@ -605,7 +834,8 @@ public final class FanController {
         lastErrorMessage = nil
         if switchToCustom {
             beginUserAction()
-            if cooldownSecondsRemaining > 0 { cancelCooldown(restorePrevious: false) }
+            beforeAutomation = nil
+            stopTemporaryControl()
             noteFansBeforeHolding()
             batteryOverride = autoOnBattery && batteryPower() == true
         }
@@ -634,7 +864,8 @@ public final class FanController {
     }
 
     public func resetToAuto() {
-        if cooldownSecondsRemaining > 0 { cancelCooldown(restorePrevious: false) }
+        beforeAutomation = nil
+        stopTemporaryControl()
         batteryOverride = false
         if mode == .auto {
             applyCurrentMode()
@@ -660,7 +891,8 @@ public final class FanController {
         writer.stopAsking() // Otherwise quitting would wait for an open password prompt.
         writeQueue.sync {} // Let any pending speed change land first, so it cannot undo the hand-back.
         // A cool-down started from Auto also holds the fan, so check for that as well as the mode.
-        let isControlling = mode != .auto || cooldownSecondsRemaining > 0
+        let isControlling = mode != .auto || hasTemporaryControl
+        dayHistory.finish()
         if restoreAutoOnQuit, isControlling, case .liveSMC = hardwareStatus {
             for fan in fans {
                 try? writer.setAuto(fanIndex: fan.id)
@@ -741,6 +973,22 @@ public final class FanController {
             )
         )
         history = ringBuffer.elements()
+        if dayHistory.add(temperature: primaryTemperature, rpm: primaryRPM, app: busyApps.first, at: Date()) {
+            day = dayHistory.minutes
+        }
+    }
+
+    /// Often while someone may be looking, rarely otherwise.
+    private func lookAtApps() {
+        let now = Date()
+        guard now.timeIntervalSince(lastAppLook) >= (isWindowVisible ? 2.5 : 30) else { return }
+        lastAppLook = now
+        busyAppsReader.look { [weak self] apps in
+            Task { @MainActor [weak self] in
+                guard let self, apps != self.busyApps else { return }
+                self.busyApps = apps
+            }
+        }
     }
 
     private func startTimer() {
@@ -804,24 +1052,28 @@ public final class FanController {
             stepSimulation()
         }
 
+        advanceFanCheck()
+        updateAutomation()
+
         // Optional battery saver: hand back to Auto automatically when unplugged.
         if autoOnBattery, let onBattery = batteryPower() {
             if !onBattery { batteryOverride = false }
-            if onBattery && !batteryOverride && mode != .auto && cooldownSecondsRemaining == 0 {
+            if onBattery && !batteryOverride && mode != .auto && !hasTemporaryControl {
                 resetToAuto()
             }
         }
 
         // Without a temperature nothing here can respond to heat, so macOS has to.
-        if !hasTemperatures && cooldownSecondsRemaining == 0
+        if !hasTemperatures && !hasTemporaryControl
             && (mode == .silent || (mode == .custom && (followsCurve || lostTemperatures))) {
             resetToAuto()
         }
 
         // Safety override: if peak temp hits 92°C during low manual/silent control, restore Auto.
-        if autoSafetyOverride && hasTemperatures && primaryTemperature >= 92 && mode != .auto && mode != .boost && cooldownSecondsRemaining == 0 {
+        if autoSafetyOverride && hasTemperatures && primaryTemperature >= 92 && mode != .auto && mode != .boost && !hasTemporaryControl {
             safetyTriggeredMessage = "Reached \(temperatureUnit.format(primaryTemperature, decimals: 0)), so Vane handed the fan back to macOS."
             resetToAuto()
+            if let safetyTriggeredMessage { onHeatHandback?(safetyTriggeredMessage) }
         } else if primaryTemperature < 82 {
             safetyTriggeredMessage = nil
         }
@@ -833,19 +1085,20 @@ public final class FanController {
         if restoringAfterWake || isDropped {
             lastReapply = Date()
             droppedReadings.removeAll()
-            if cooldownSecondsRemaining > 0 {
-                runFans(atFraction: 1)
+            if let temporaryFraction {
+                runFans(atFraction: temporaryFraction)
             } else if manualOverrideActive {
                 restoreHeldTargets()
             } else if mode != .auto {
                 applySpeeds()
             }
-        } else if mode == .custom && followsCurve && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
+        } else if mode == .custom && followsCurve && !hasTemporaryControl && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
             applyCurveSpeed(points: customCurve, useHysteresis: true)
-        } else if mode == .silent && !manualOverrideActive && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
+        } else if mode == .silent && !manualOverrideActive && !hasTemporaryControl && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
             applyCurveSpeed(points: ThermalCurve.silentPoints, useHysteresis: true)
         }
 
+        lookAtApps()
         recordSample()
     }
 
@@ -984,7 +1237,7 @@ public final class FanController {
             case PrivilegedWriter.WriteError.authorizationCancelled, PrivilegedWriter.WriteError.accessNeeded:
                 // Ignore if the user has asked for something newer, or this was already dealt with.
                 let decided = max(issued, refusals.latest)
-                let isControlling = mode != .auto || cooldownSecondsRemaining > 0
+                let isControlling = mode != .auto || hasTemporaryControl
                 guard lastUserAction <= decided, isControlling else { return }
                 stopControlling(message: error.localizedDescription)
                 return
@@ -1000,10 +1253,8 @@ public final class FanController {
         lastWriteError = lastErrorMessage
     }
 
-    private func persistCurve() {
-        if let data = try? JSONEncoder().encode(customCurve) {
-            UserDefaults.standard.set(data, forKey: Keys.curve)
-        }
+    private func save(_ value: some Encodable, _ key: String) {
+        if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) }
     }
 }
 

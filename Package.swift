@@ -24,6 +24,11 @@ let package = Package(
                 "Core/Models.swift",
                 "Core/ThermalCurve.swift",
                 "Core/Airflow.swift",
+                "Core/Automation.swift",
+                "Core/BusyApps.swift",
+                "Core/ChipInfo.swift",
+                "Core/DayHistory.swift",
+                "Core/FanCheck.swift",
                 "Core/FanController.swift",
                 "SMC/SMCClient.swift",
                 "SMC/PrivilegedWriter.swift"
@@ -41,6 +46,11 @@ let package = Package(
                 "Core/Models.swift",
                 "Core/ThermalCurve.swift",
                 "Core/Airflow.swift",
+                "Core/Automation.swift",
+                "Core/BusyApps.swift",
+                "Core/ChipInfo.swift",
+                "Core/DayHistory.swift",
+                "Core/FanCheck.swift",
                 "Core/FanController.swift",
                 "SMC/SMCClient.swift",
                 "SMC/PrivilegedWriter.swift"

@@ -140,7 +140,7 @@ private struct PartView: View {
                     // The degree sign hangs, so the digits look centred.
                     .offset(x: 3 * unit)
                 if !layout.compact {
-                    Text(sensor.label)
+                    Text(sensor.id == "soc" ? ChipInfo.current.name.map { "\($0) SoC" } ?? sensor.label : sensor.label)
                         .font(.vane(max(11, 12.5 * unit), .semibold))
                 }
             }
