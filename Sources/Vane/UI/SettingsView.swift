@@ -150,7 +150,7 @@ struct SettingsView: View {
         return HStack(spacing: 5) {
             Image(nsImage: StatusBarController.flowIcon(
                 openness: CGFloat(controller.fans.first?.currentFraction ?? 0),
-                solid: controller.mode != .auto
+                solid: controller.mode != .auto || controller.cooldownSecondsRemaining > 0
             ))
             if style == .both || style == .rpmOnly { Text(speed) }
             if style == .both || style == .tempOnly { Text(temperature) }

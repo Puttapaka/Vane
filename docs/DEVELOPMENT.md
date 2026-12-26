@@ -34,7 +34,7 @@ Move `build/Vane.app` to `/Applications/Vane.app`, then enable **Open at login**
 | `./scripts/package_release.sh` | Builds and packs `build/Vane-<version>.zip` with its SHA-256 |
 | `swift test --scratch-path .build` | Runs unit test suite (29 tests) |
 | `killall Vane 2>/dev/null \|\| true; open "build/Vane.app"` | Restarts the running app |
-| `VANE_PREVIEW=1 .build/debug/Vane` | Runs with simulated fans (`1` or `2`) and never touches hardware. Add `VANE_PREVIEW_HEAT=26` to raise temperatures |
+| `VANE_PREVIEW=1 .build/debug/Vane` | Runs with simulated fans (`1` to `4`) and never touches hardware. Add `VANE_PREVIEW_HEAT=26` to raise temperatures |
 | `swift scripts/generate_icon.swift build/AppIcon.icns` | Regenerates only the app icon via `ImageIO` |
 
 ## Keyboard Shortcuts

@@ -102,6 +102,11 @@ final class AirflowTests: XCTestCase {
         XCTAssertGreaterThan(paces.last! / paces[0], 10)
     }
 
+    func testAHugeWindowIsNoSlowerThanALargeOne() {
+        let air = Airflow.driven(size: CGSize(width: 3400, height: 1500), speeds: [0.6], parts: parts)
+        XCTAssertLessThan(air.columns * air.rows, 130_000)
+    }
+
     func testSamplingIsFastEnoughToAnimate() {
         let start = Date()
         for _ in 0..<5 { _ = Airflow.driven(size: CGSize(width: 1400, height: 480), speeds: [0.6], parts: parts) }

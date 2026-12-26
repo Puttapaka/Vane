@@ -12,6 +12,16 @@ A new design. Vane now shows the air moving through your Mac.
 - New menu bar panel, Settings, app icon and menu bar icon.
 - Turn off **Show air moving** in Settings if you prefer a still picture.
 
+Fixes:
+
+- Dragging a point on the fan curve no longer piles up speed changes, which could make the fan lag and quitting slow.
+- If Vane stopped unexpectedly while holding the fan, opening it in Auto now hands the fan back to macOS.
+- Force-stopping Vane hands the fan back too.
+- If macOS takes the fan back, or a speed change fails, Vane tries again and clears the error once it works.
+- The heat message goes away when you choose another mode.
+- An interrupted drag no longer leaves its speed on screen.
+- Broken sensor readings are ignored.
+
 ## 1.0.1
 
 - If Vane can't read your Mac's temperatures, it now says so and leaves the fan to macOS. Before, it could act on a made-up or old temperature.

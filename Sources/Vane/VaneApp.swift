@@ -14,6 +14,7 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settingsWindow: NSWindow?
     private var statusBar: StatusBarController?
     private var wakeObserver: NSObjectProtocol?
+    private var stopSignals: [DispatchSourceSignal] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -57,6 +58,16 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Task { @MainActor [weak self] in
                 self?.controller.handleSystemWake()
             }
+        }
+
+        // Being told to stop from outside must hand the fan back too. A handler is needed, or the signal ends the app
+        // at once; ignoring it instead would be inherited by the helper and the password prompt.
+        for number in [SIGTERM, SIGINT, SIGHUP] {
+            signal(number) { _ in }
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            stopSignals.append(source)
         }
 
         showMainWindow()

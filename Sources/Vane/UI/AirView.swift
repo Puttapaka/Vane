@@ -10,11 +10,10 @@ import VaneCore
 /// The processor works out where air goes and how warm it is (`AirField`), and only when something changes. The
 /// graphics chip then slides wisps along that field, so moving air costs the processor almost nothing.
 struct AirView: View, Animatable {
-    var first: Double
-    var second: Double
+    /// One for each fan.
+    var speeds: Speeds
     /// 1 while a fan runs, 0 when the air is still; in between, both are drawn and cross-fade.
     var running: Double
-    let fanCount: Int
     let parts: [AirflowPart]
     let stillParts: [AirflowPart]
     let isDark: Bool
@@ -22,18 +21,34 @@ struct AirView: View, Animatable {
     let scale: CGFloat
     let isMoving: Bool
 
-    nonisolated var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
-        get { .init(.init(first, second), running) }
+    nonisolated var animatableData: AnimatablePair<Speeds, Double> {
+        get { .init(speeds, running) }
         set {
-            first = newValue.first.first
-            second = newValue.first.second
+            speeds = newValue.first
             running = newValue.second
+        }
+    }
+
+    /// Any number of speeds that can ease together.
+    struct Speeds: VectorArithmetic {
+        var values: [Double]
+
+        static var zero: Speeds { Speeds(values: []) }
+        static func + (a: Speeds, b: Speeds) -> Speeds { combine(a, b, +) }
+        static func - (a: Speeds, b: Speeds) -> Speeds { combine(a, b, -) }
+        mutating func scale(by factor: Double) { values = values.map { $0 * factor } }
+        var magnitudeSquared: Double { values.reduce(0) { $0 + $1 * $1 } }
+
+        private static func combine(_ a: Speeds, _ b: Speeds, _ join: (Double, Double) -> Double) -> Speeds {
+            Speeds(values: (0..<max(a.values.count, b.values.count)).map { index in
+                join(index < a.values.count ? a.values[index] : 0, index < b.values.count ? b.values[index] : 0)
+            })
         }
     }
 
     var body: some View {
         AirSurface(input: .init(
-            speeds: fanCount > 1 ? [first, second] : [first],
+            speeds: speeds.values.isEmpty ? [0] : speeds.values,
             running: running,
             parts: parts,
             stillParts: stillParts,
@@ -82,7 +97,7 @@ private final class AirMetalView: MTKView {
     /// Matches `Uniforms` in the shader.
     private struct Uniforms {
         var size: SIMD2<Float>
-        var travel: SIMD2<Float>
+        var travel: SIMD4<Float>
         var rise: Float
         var running: Float
         var scale: Float
@@ -114,7 +129,7 @@ private final class AirMetalView: MTKView {
     private var still: (key: FieldKey, texture: MTLTexture)?
     private var colours: MTLTexture?
     /// How far the air has moved. Added up frame by frame, so a change of speed changes the pace, never the place.
-    private var travel = SIMD2<Double>(0, 0)
+    private var travel = SIMD4<Double>(repeating: 0)
     private var rise = 0.0
     private var last: CFTimeInterval?
 
@@ -144,7 +159,35 @@ private final class AirMetalView: MTKView {
         isPaused = false
     }
 
+    private var hasDrawn = false
+    private var isOnScreen: Bool { window?.occlusionState.contains(.visible) == true }
+
+    /// Nothing is drawn while hidden, covered or closed, so catch up as soon as it shows again.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        guard let window else {
+            isPaused = true
+            return
+        }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(visibilityChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window
+        )
+        visibilityChanged()
+    }
+
+    @objc private func visibilityChanged() {
+        drawUntil = CACurrentMediaTime() + 0.25
+        isPaused = !isOnScreen && hasDrawn
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        // The first picture is always drawn: Mission Control can show a window that is covered.
+        guard isOnScreen || !hasDrawn else {
+            last = nil
+            isPaused = true
+            return
+        }
         guard bounds.width > 8, bounds.height > 8,
               let state = AirPipeline.state,
               let driven = drivenField(), let still = stillField(), let colours = colourRamp(),
@@ -155,7 +198,7 @@ private final class AirMetalView: MTKView {
         if !input.isMoving && CACurrentMediaTime() > drawUntil { isPaused = true }
         var uniforms = Uniforms(
             size: SIMD2(Float(bounds.width), Float(bounds.height)),
-            travel: SIMD2<Float>(travel),
+            travel: SIMD4<Float>(travel),
             rise: Float(rise),
             running: Float(input.running),
             scale: Float(Self.length * input.scale),
@@ -170,6 +213,7 @@ private final class AirMetalView: MTKView {
         encoder.endEncoding()
         commands.present(drawable)
         commands.commit()
+        hasDrawn = true
     }
 
     private func advance() {
@@ -179,7 +223,7 @@ private final class AirMetalView: MTKView {
         let elapsed = max(0, min(0.1, now - (last ?? now)))
         last = now
         let length = Self.length * input.scale
-        for index in 0..<2 {
+        for index in 0..<4 {
             let speed = index < input.speeds.count ? input.speeds[index] : input.speeds[0]
             travel[index] = (travel[index] + elapsed * Airflow.pace(forSpeed: speed) / length)
                 .truncatingRemainder(dividingBy: Self.wrap)
@@ -243,7 +287,7 @@ private let airShader = """
 #include <metal_stdlib>
 using namespace metal;
 
-struct Uniforms { float2 size; float2 travel; float rise; float running; float scale; float isDark; };
+struct Uniforms { float2 size; float4 travel; float rise; float running; float scale; float isDark; };
 struct Corner { float4 position [[position]]; float2 uv; };
 
 vertex Corner airVertex(uint id [[vertex_id]]) {
@@ -312,7 +356,7 @@ fragment float4 airFragment(Corner in [[stage_in]], constant Uniforms &u [[buffe
     float4 result = float4(0);
     if (u.running > 0.001) {
         float4 field = driven.sample(smooth, in.uv);
-        float travel = field.w > 0.5 ? u.travel.y : u.travel.x;
+        float travel = u.travel[clamp(int(field.w + 0.5), 0, 3)];
         result += air(field, at.x / u.scale, travel, 1.0, colours, u.isDark, 0.72) * u.running;
     }
     if (u.running < 0.999) {

@@ -15,6 +15,7 @@ struct CurveEditorView: View {
 
     @State private var activeID: Int?
     @State private var hoverID: Int?
+    @GestureState private var isDragging = false
 
     private let low = 30.0
     private let high = 100.0
@@ -35,6 +36,10 @@ struct CurveEditorView: View {
                     }
                 }
                 .coordinateSpace(name: "curve")
+                .onChange(of: isDragging) { _, dragging in
+                    // Also runs when a drag is interrupted, which never reaches `onEnded`.
+                    if !dragging { activeID = nil }
+                }
             }
             Canvas { context, size in
                 for celsius in [40.0, 60.0, 80.0, 100.0] {
@@ -76,11 +81,11 @@ struct CurveEditorView: View {
             .onHover { hoverID = $0 ? point.id : nil }
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("curve"))
+                    .updating($isDragging) { _, state, _ in state = true }
                     .onChanged { value in
                         activeID = point.id
                         onUpdate(point.id, temperature(value.location.x, size), fraction(value.location.y, size))
                     }
-                    .onEnded { _ in activeID = nil }
             )
             .accessibilityElement()
             .accessibilityLabel("Curve point at \(unit.format(point.temperature, decimals: 0))")

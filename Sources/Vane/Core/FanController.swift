@@ -252,6 +252,12 @@ public final class FanController {
     private var isUserAction = false
     private var lastUserAction: Date = .distantPast
     private let refusals = Refusals()
+    private let pending = PendingWrites()
+    /// Readings in a row in which a fan Vane should be holding was not held.
+    private var droppedReadings: [Int: Int] = [:]
+    private var lastReapply: Date = .distantPast
+    /// The last error that came from changing the speed. Cleared once a change works again.
+    private var lastWriteError: String?
     private var cooldownGeneration = 0
     private var batteryOverride = false
     private let batteryPower: () -> Bool?
@@ -335,6 +341,8 @@ public final class FanController {
         bootstrapHardware()
         // Silent and Custom re-apply on the next sample; Boost needs an explicit push.
         if mode == .boost { applyCurrentMode() }
+        // A fan still held here was left behind, for example by a crash during a cool down. In Auto, macOS runs it.
+        if mode == .auto, isPasswordlessEnabled, fans.contains(where: \.isManual) { applyCurrentMode() }
         startTimer()
     }
 
@@ -380,6 +388,7 @@ public final class FanController {
         }
         heldTargets.removeAll()
         lastCurveEvalTemp = nil
+        safetyTriggeredMessage = nil
         batteryOverride = autoOnBattery && newMode != .auto && batteryPower() == true
         if newMode == .auto {
             resetToAuto()
@@ -497,6 +506,7 @@ public final class FanController {
         cancelCooldown(restorePrevious: false)
         heldTargets.removeAll()
         lastWrittenTargets.removeAll()
+        droppedReadings.removeAll()
         batteryOverride = false
         isSettingModeSilently = true
         mode = .auto
@@ -568,6 +578,7 @@ public final class FanController {
         if cooldownSecondsRemaining > 0 {
             cancelCooldown(restorePrevious: false)
         }
+        safetyTriggeredMessage = nil
         noteFansBeforeHolding()
         let targets: [Int]
         if let idx = fanIndex, fans.indices.contains(idx) {
@@ -598,17 +609,10 @@ public final class FanController {
             noteFansBeforeHolding()
             batteryOverride = autoOnBattery && batteryPower() == true
         }
-        for idx in fans.indices {
-            let target = fans[idx].rpm(forFraction: fraction)
-            if switchToCustom {
-                applyHeldTarget(target, at: idx)
-                continue
-            }
-            fans[idx].targetRPM = target
-            fans[idx].isManual = true
-            if case .liveSMC = hardwareStatus {
-                writeHardwareTarget(fanID: fans[idx].id, rpm: target)
-            }
+        if switchToCustom {
+            for idx in fans.indices { applyHeldTarget(fans[idx].rpm(forFraction: fraction), at: idx) }
+        } else {
+            runFans(atFraction: fraction)
         }
         if switchToCustom && (mode == .auto || mode == .silent || mode == .boost) {
             isSettingModeSilently = true
@@ -616,6 +620,17 @@ public final class FanController {
             isSettingModeSilently = false
         }
         if switchToCustom { isUserAction = false }
+    }
+
+    private func runFans(atFraction fraction: Double) {
+        for idx in fans.indices {
+            let target = fans[idx].rpm(forFraction: fraction)
+            fans[idx].targetRPM = target
+            fans[idx].isManual = true
+            if case .liveSMC = hardwareStatus {
+                writeHardwareTarget(fanID: fans[idx].id, rpm: target)
+            }
+        }
     }
 
     public func resetToAuto() {
@@ -665,11 +680,14 @@ public final class FanController {
     // MARK: - Private
 
     private func bootstrapHardware() {
-        // VANE_PREVIEW=1 or 2 runs with that many simulated fans and never touches hardware.
+        // VANE_PREVIEW=1 to 4 runs with that many simulated fans and never touches hardware.
         if let raw = ProcessInfo.processInfo.environment["VANE_PREVIEW"], let count = Int(raw), count > 0 {
             hardwareStatus = .simulated(reason: "Preview requested")
             loadSimulatedHardware()
             if count == 1 { fans.removeLast() }
+            for id in fans.count..<max(fans.count, min(count, 4)) {
+                fans.append(FanState(id: id, label: "Fan \(id + 1)", currentRPM: 1500, targetRPM: 1500, minRPM: 1200, maxRPM: 5800, isManual: false))
+            }
             recordSample()
             return
         }
@@ -748,7 +766,18 @@ public final class FanController {
     func sample(restoringAfterWake: Bool = false) {
         var lostTemperatures = false
         if case .liveSMC = hardwareStatus {
-            let liveFans = smc.readFans()
+            let changing = pending.fans
+            var liveFans = smc.readFans()
+            for idx in liveFans.indices {
+                let id = liveFans[idx].id
+                if changing.contains(id), let known = fans.first(where: { $0.id == id }) {
+                    // A change is on its way, so the hardware still has the old request.
+                    liveFans[idx].targetRPM = known.targetRPM
+                    liveFans[idx].isManual = known.isManual
+                }
+                let isDropped = lastWrittenTargets[id] != nil && !liveFans[idx].isManual
+                droppedReadings[id] = isDropped ? droppedReadings[id, default: 0] + 1 : 0
+            }
             if !liveFans.isEmpty {
                 fans = liveFans
             }
@@ -797,13 +826,19 @@ public final class FanController {
             safetyTriggeredMessage = nil
         }
 
-        if restoringAfterWake {
+        // Take control back if macOS dropped it or a change failed. Two readings in a row, so one glitch is ignored.
+        let isDropped = droppedReadings.values.contains { $0 >= 2 }
+            && Date().timeIntervalSince(lastReapply) > curveInterval
+
+        if restoringAfterWake || isDropped {
+            lastReapply = Date()
+            droppedReadings.removeAll()
             if cooldownSecondsRemaining > 0 {
-                setAllFans(fraction: 1, switchToCustom: false)
+                runFans(atFraction: 1)
             } else if manualOverrideActive {
                 restoreHeldTargets()
             } else if mode != .auto {
-                applyCurrentMode()
+                applySpeeds()
             }
         } else if mode == .custom && followsCurve && cooldownSecondsRemaining == 0 && Date().timeIntervalSince(lastCurveWriteTime) > curveInterval {
             applyCurveSpeed(points: customCurve, useHysteresis: true)
@@ -847,6 +882,10 @@ public final class FanController {
 
     private func applyCurrentMode() {
         lastErrorMessage = nil
+        applySpeeds()
+    }
+
+    private func applySpeeds() {
         switch mode {
         case .auto:
             for idx in fans.indices {
@@ -858,7 +897,7 @@ public final class FanController {
         case .silent:
             applyCurveSpeed(points: ThermalCurve.silentPoints)
         case .boost:
-            setAllFans(fraction: 1.0, switchToCustom: false)
+            runFans(atFraction: 1)
         case .custom:
             applyCurveSpeed(points: customCurve)
         }
@@ -889,73 +928,135 @@ public final class FanController {
 
     private func writeHardwareTarget(fanID: Int, rpm: Double) {
         lastWrittenTargets[fanID] = rpm
-        let issued = Date()
-        let isUserAction = self.isUserAction
-        let refusals = self.refusals
-        write { writer in
-            // One refusal covers everything asked for up to that moment, so Cancel is only needed once.
-            let mayAsk = isUserAction && issued > refusals.latest
-            do {
-                try writer.setManualRPM(fanIndex: fanID, rpm: rpm, mayAsk: mayAsk)
-            } catch PrivilegedWriter.WriteError.authorizationCancelled {
-                refusals.record()
-                throw PrivilegedWriter.WriteError.authorizationCancelled
-            }
-        } onError: { controller, error in
-            switch error {
-            case PrivilegedWriter.WriteError.authorizationCancelled, PrivilegedWriter.WriteError.accessNeeded:
-                // Ignore if the user has asked for something newer, or this was already dealt with.
-                let decided = max(issued, refusals.latest)
-                let isControlling = controller.mode != .auto || controller.cooldownSecondsRemaining > 0
-                guard controller.lastUserAction <= decided, isControlling else { return }
-                controller.stopControlling(message: error.localizedDescription)
-            default:
-                controller.lastErrorMessage = error.localizedDescription
-            }
-        }
+        write(.speed(rpm, askedAt: isUserAction ? Date() : nil), fanID: fanID)
     }
 
     private func writeHardwareAuto(fanID: Int) {
         lastWrittenTargets.removeValue(forKey: fanID)
-        write { writer in
-            try writer.setAuto(fanIndex: fanID)
-        } onError: { controller, error in
-            if case PrivilegedWriter.WriteError.accessNeeded = error {
-                controller.lastErrorMessage = "Vane couldn’t hand the fan back to macOS. Allow fan access in Settings, or restart your Mac."
-            } else {
-                controller.lastErrorMessage = error.localizedDescription
-            }
-        }
+        write(.auto, fanID: fanID)
     }
 
-    /// Runs one change on the serial write queue and reports back on the main thread.
-    private func write(
-        _ change: @escaping @Sendable (any FanWriting) throws -> Void,
-        onError: @escaping @MainActor @Sendable (FanController, any Error) -> Void
-    ) {
-        let writer = self.writer
+    /// Sends a change to the serial write queue. Only the newest one for each fan is carried out: dragging a curve
+    /// point asks for far more changes than the helper can make.
+    private func write(_ change: PendingWrites.Change, fanID: Int) {
+        let issued = Date()
+        guard pending.add(change, fanID: fanID) else { return }
+        let writer = self.writer, pending = self.pending, refusals = self.refusals
         writeQueue.async { [weak self] in
+            guard let change = pending.begin(fanID: fanID) else { return }
+            defer { pending.end(fanID: fanID) }
             do {
-                try change(writer)
+                switch change {
+                case .auto:
+                    try writer.setAuto(fanIndex: fanID)
+                case .speed(let rpm, let askedAt):
+                    // One refusal covers everything asked for up to that moment, so Cancel is only needed once.
+                    let mayAsk = askedAt.map { $0 > refusals.latest } ?? false
+                    do {
+                        try writer.setManualRPM(fanIndex: fanID, rpm: rpm, mayAsk: mayAsk)
+                    } catch PrivilegedWriter.WriteError.authorizationCancelled {
+                        refusals.record()
+                        throw PrivilegedWriter.WriteError.authorizationCancelled
+                    }
+                }
                 let installed = writer.isPasswordlessInstalled
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if installed && !self.isPasswordlessEnabled { self.refreshAccess() }
+                    if let old = self.lastWriteError {
+                        if self.lastErrorMessage == old { self.lastErrorMessage = nil }
+                        self.lastWriteError = nil
+                    }
                 }
             } catch {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.refreshAccess()
-                    onError(self, error)
+                    self.handleWriteError(error, change: change, issued: change.askedAt ?? issued)
                 }
             }
         }
+    }
+
+    private func handleWriteError(_ error: any Error, change: PendingWrites.Change, issued: Date) {
+        if case .speed = change {
+            switch error {
+            case PrivilegedWriter.WriteError.authorizationCancelled, PrivilegedWriter.WriteError.accessNeeded:
+                // Ignore if the user has asked for something newer, or this was already dealt with.
+                let decided = max(issued, refusals.latest)
+                let isControlling = mode != .auto || cooldownSecondsRemaining > 0
+                guard lastUserAction <= decided, isControlling else { return }
+                stopControlling(message: error.localizedDescription)
+                return
+            default:
+                break
+            }
+        }
+        if case PrivilegedWriter.WriteError.accessNeeded = error {
+            lastErrorMessage = "Vane couldn’t hand the fan back to macOS. Allow fan access in Settings, or restart your Mac."
+        } else {
+            lastErrorMessage = error.localizedDescription
+        }
+        lastWriteError = lastErrorMessage
     }
 
     private func persistCurve() {
         if let data = try? JSONEncoder().encode(customCurve) {
             UserDefaults.standard.set(data, forKey: Keys.curve)
         }
+    }
+}
+
+/// The newest change waiting for each fan.
+private final class PendingWrites: @unchecked Sendable {
+    enum Change: Sendable {
+        case auto
+        /// `askedAt` is set when the user asked for this. Only then may it lead to a password prompt.
+        case speed(Double, askedAt: Date?)
+
+        var askedAt: Date? {
+            if case .speed(_, let date) = self { return date }
+            return nil
+        }
+    }
+
+    private let lock = NSLock()
+    private var waiting: [Int: Change] = [:]
+    private var running: Set<Int> = []
+
+    /// Fans with a change waiting or being made.
+    var fans: Set<Int> {
+        lock.lock()
+        defer { lock.unlock() }
+        return running.union(waiting.keys)
+    }
+
+    /// True if this needs a new place in the queue; false if it replaced a change that already had one.
+    func add(_ change: Change, fanID: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let old = waiting[fanID]
+        if case .speed(let rpm, nil) = change, let asked = old?.askedAt {
+            // Still the outcome of something the user did, so it may still ask.
+            waiting[fanID] = .speed(rpm, askedAt: asked)
+        } else {
+            waiting[fanID] = change
+        }
+        return old == nil
+    }
+
+    func begin(fanID: Int) -> Change? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let change = waiting.removeValue(forKey: fanID) else { return nil }
+        running.insert(fanID)
+        return change
+    }
+
+    func end(fanID: Int) {
+        lock.lock()
+        running.remove(fanID)
+        lock.unlock()
     }
 }
 

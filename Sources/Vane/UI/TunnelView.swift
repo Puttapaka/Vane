@@ -41,10 +41,8 @@ struct TunnelView: View {
                 BoardView(layout: layout).equatable()
 
                 AirView(
-                    first: speeds.first ?? 0,
-                    second: speeds.dropFirst().first ?? 0,
+                    speeds: .init(values: speeds),
                     running: isRunning ? 1 : 0,
-                    fanCount: max(1, min(2, fans.count)),
                     parts: layout.obstacles(celsius: celsius),
                     stillParts: layout.stillObstacles(celsius: celsius),
                     isDark: colorScheme == .dark,
@@ -76,6 +74,8 @@ struct TunnelView: View {
                         },
                         onCommit: { rpm in
                             controller.setTargetRPM(rpm, forFan: compact ? nil : index)
+                        },
+                        onEnd: {
                             draggedFan = nil
                             draftRPM = nil
                         }
@@ -165,10 +165,12 @@ private struct IntakeView: View {
     let compact: Bool
     let onDrag: (Double) -> Void
     let onCommit: (Double) -> Void
+    let onEnd: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Bool
     @State private var dragSpeed: Double?
+    @GestureState private var isDragging = false
     @State private var lastDetent = -1
     @State private var scrollTotal: CGFloat = 0
     @State private var cursorPushed = false
@@ -200,7 +202,7 @@ private struct IntakeView: View {
                         .foregroundStyle(Skin.ink)
                         .padding(.horizontal, 6)
                         .background(Skin.tunnel.opacity(0.85))
-                        .offset(x: thickness + 8, y: 6)
+                        .offset(x: tabWidth + 6, y: 6)
                         .accessibilityHidden(true)
                 }
 
@@ -231,6 +233,7 @@ private struct IntakeView: View {
                 .frame(width: grab)
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($isDragging) { _, state, _ in state = true }
                         .onChanged { value in
                             let next = speed(at: value.location.y, half: half)
                             dragSpeed = next
@@ -239,10 +242,15 @@ private struct IntakeView: View {
                         }
                         .onEnded { value in
                             onCommit(fan.rpm(forFraction: speed(at: value.location.y, half: half)))
-                            dragSpeed = nil
-                            lastDetent = -1
                         }
                 )
+                // Also runs when a drag is interrupted, which never reaches `onEnded`.
+                .onChange(of: isDragging) { _, dragging in
+                    guard !dragging else { return }
+                    dragSpeed = nil
+                    lastDetent = -1
+                    onEnd()
+                }
                 .onHover(perform: updateCursor)
                 .help("Drag to set a speed. For small steps, hold Option and scroll.")
                 .contextMenu {
@@ -270,6 +278,7 @@ private struct IntakeView: View {
         .accessibilityAdjustableAction { nudge($0 == .increment ? 0.05 : -0.05) }
     }
 
+    private var tabWidth: CGFloat { compact ? 30 : 46 }
     private var tabHeight: CGFloat { compact ? 11 : 17 }
 
     private var tab: some View {
@@ -285,7 +294,7 @@ private struct IntakeView: View {
                 }
                 .offset(x: thickness / 2)
             }
-            .frame(width: compact ? 30 : 46, height: tabHeight)
+            .frame(width: tabWidth, height: tabHeight)
     }
 
     private func speed(at y: CGFloat, half: CGFloat) -> Double {

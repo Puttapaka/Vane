@@ -16,6 +16,10 @@ private final class FakeMac: FanHardware, FanWriting, @unchecked Sendable {
     /// What the user does at a password prompt.
     var allows = true
     var promptDelay: TimeInterval = 0
+    /// How long the helper takes to change a speed.
+    var writeDelay: TimeInterval = 0
+    var writesFail = false
+    private var _writes = 0
     let fanCount: Int
 
     init(fans: Int = 2, installed: Bool = true) {
@@ -29,6 +33,9 @@ private final class FakeMac: FanHardware, FanWriting, @unchecked Sendable {
         return body()
     }
 
+    var writes: Int { locked { _writes } }
+    /// Puts a fan where something other than this controller would have left it. Nil: macOS runs it.
+    func force(_ id: Int, _ rpm: Double?) { locked { targets[id] = rpm } }
     var prompts: Int { locked { _prompts } }
     var calls: [String] { locked { _calls } }
 
@@ -58,10 +65,13 @@ private final class FakeMac: FanHardware, FanWriting, @unchecked Sendable {
             try ask()
             locked { _installed = true }
         }
-        locked { targets[fanIndex] = rpm }
+        Thread.sleep(forTimeInterval: writeDelay)
+        if writesFail { throw PrivilegedWriter.WriteError.executionFailed("Failed to write") }
+        locked { targets[fanIndex] = rpm; _writes += 1 }
     }
     func setAuto(fanIndex: Int) throws {
         guard isPasswordlessInstalled else { return }
+        Thread.sleep(forTimeInterval: writeDelay)
         locked { targets[fanIndex] = nil }
     }
     func installPasswordlessHelper() throws {
@@ -254,6 +264,126 @@ final class FanControlTests: XCTestCase {
         let handBack = try XCTUnwrap(script.range(of: "vane-smc-helper' auto 1"))
         let delete = try XCTUnwrap(script.range(of: "rm -f"))
         XCTAssertLessThan(handBack.lowerBound, delete.lowerBound)
+    }
+
+    // MARK: - Staying in step with the fan
+
+    func testDraggingTheCurveDoesNotPileUpFanChanges() async {
+        let mac = FakeMac(fans: 1)
+        mac.writeDelay = 0.02
+        let controller = make(mac)
+        controller.select(.custom)
+        await controller.finishWrites()
+        for step in 0..<150 { controller.updateCurvePoint(id: 0, temperature: 40, fanFraction: Double(step) / 1000) }
+        let start = Date()
+        controller.handleQuit()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, "Quitting must not wait for every step of a drag")
+        XCTAssertNil(mac.target(0))
+        XCTAssertLessThan(mac.writes, 10)
+    }
+
+    func testAFanLeftHeldIsHandedBackAtLaunch() async {
+        // As after a crash during a cool down that started from Auto.
+        let mac = FakeMac(fans: 1)
+        mac.force(0, 5000)
+        let controller = make(mac)
+        await controller.finishWrites()
+        XCTAssertEqual(controller.mode, .auto)
+        XCTAssertNil(mac.target(0))
+    }
+
+    func testControlIsTakenBackIfMacOSDropsIt() async {
+        for hold in [false, true] {
+            let mac = FakeMac(fans: 1)
+            let controller = make(mac)
+            if hold { controller.setTargetRPM(2500, forFan: nil) } else { controller.select(.boost) }
+            await controller.finishWrites()
+            mac.force(0, nil)
+            for _ in 0..<3 {
+                controller.sample()
+                await controller.finishWrites()
+            }
+            XCTAssertEqual(mac.target(0), hold ? 2500 : 5000)
+        }
+    }
+
+    func testAFailedChangeIsTriedAgainAndTheErrorClears() async {
+        let mac = FakeMac(fans: 1)
+        let controller = make(mac)
+        mac.writesFail = true
+        controller.select(.boost)
+        await controller.finishWrites()
+        XCTAssertNotNil(controller.lastErrorMessage)
+        mac.writesFail = false
+        for _ in 0..<3 {
+            controller.sample()
+            await controller.finishWrites()
+        }
+        XCTAssertEqual(mac.target(0), 5000)
+        XCTAssertNil(controller.lastErrorMessage)
+    }
+
+    func testHeatMessageGoesAwayWhenAnotherModeIsChosen() async {
+        let mac = FakeMac(fans: 1)
+        let controller = make(mac)
+        controller.select(.silent)
+        mac.temperature = 95
+        controller.sample()
+        XCTAssertNotNil(controller.safetyTriggeredMessage)
+        XCTAssertEqual(controller.mode, .auto)
+        controller.select(.boost)
+        XCTAssertNil(controller.safetyTriggeredMessage, "Vane is running the fan again")
+    }
+
+    /// Hundreds of random actions. Whatever happens, the fan must be doing what the app says it is.
+    func testRandomUseNeverLeavesTheFanOutOfStep() async {
+        var random = SystemRandomNumberGenerator()
+        for round in 0..<40 {
+            clear()
+            let mac = FakeMac(fans: round % 2 + 1)
+            let controller = make(mac)
+            var log: [String] = []
+            for _ in 0..<40 {
+                let action = Int.random(in: 0..<10, using: &random)
+                log.append("\(action)")
+                switch action {
+                case 0: controller.select(.auto)
+                case 1: controller.select(.silent)
+                case 2: controller.select(.boost)
+                case 3: controller.select(.custom)
+                case 4: controller.setTargetRPM(.random(in: 0...9000, using: &random), forFan: [nil, 0, 1].randomElement(using: &random)!)
+                case 5: controller.triggerCooldown()
+                case 6: controller.updateCurvePoint(id: .random(in: 0..<4, using: &random), temperature: .random(in: 0...130, using: &random), fanFraction: .random(in: -1...2, using: &random))
+                case 7: controller.handleSystemWake()
+                case 8: mac.temperature = .random(in: 35...99, using: &random)
+                default: controller.sample()
+                }
+                await controller.finishWrites()
+                let state = "round \(round): \(log.joined(separator: " "))"
+                for id in 0..<mac.fanCount {
+                    if controller.cooldownSecondsRemaining > 0 || controller.mode == .boost {
+                        XCTAssertEqual(mac.target(id), 5000, state)
+                    } else if controller.mode == .auto {
+                        XCTAssertNil(mac.target(id), state)
+                    } else if let target = mac.target(id) {
+                        XCTAssertTrue((1000...5000).contains(target), state)
+                    }
+                }
+                let curve = controller.customCurve
+                XCTAssertTrue(zip(curve, curve.dropFirst()).allSatisfy { $0.temperature < $1.temperature && $0.fanFraction <= $1.fanFraction }, state)
+            }
+            controller.handleQuit()
+            for id in 0..<mac.fanCount { XCTAssertNil(mac.target(id)) }
+        }
+    }
+
+    func testBrokenReadingsAreIgnored() {
+        func decode(_ value: Float) -> Double? {
+            SMCClient.decode(typeCode: SMCClient.fourCharCode("flt "), bytes: withUnsafeBytes(of: value) { Array($0) })
+        }
+        XCTAssertEqual(decode(42), 42)
+        XCTAssertNil(decode(.nan))
+        XCTAssertNil(decode(.infinity))
     }
 
     // MARK: - History

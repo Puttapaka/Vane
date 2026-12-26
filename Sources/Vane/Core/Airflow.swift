@@ -65,8 +65,10 @@ public struct AirField: Sendable, Equatable {
 public enum Airflow {
     /// Warmth of air that has not touched anything.
     public static let ambient = 30.0
-    /// Distance between samples, in points. Fine enough to resolve the gaps between fins.
+    /// Smallest distance between samples, in points. Fine enough to resolve the gaps between fins.
     public static let cell: CGFloat = 2
+    /// Parts grow with the window, so a large one needs no more samples than this to stay just as sharp.
+    static let mostSamples: CGFloat = 120_000
     /// How fast warm air drifts up when no fan is running, in points per second.
     public static let risingPace = 14.0
 
@@ -111,6 +113,7 @@ public enum Airflow {
 
     /// Walks downstream one slice at a time, handing the warmth of each stream on to the next slice.
     private static func sample(size: CGSize, fields: [Field], isRising: Bool) -> AirField {
+        let cell = max(cell, (size.width * size.height / mostSamples).squareRoot())
         let columns = max(2, Int((size.width / cell).rounded(.up)))
         let rows = max(2, Int((size.height / cell).rounded(.up)))
         let stepX = size.width / CGFloat(columns), stepY = size.height / CGFloat(rows)

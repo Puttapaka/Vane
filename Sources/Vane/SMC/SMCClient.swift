@@ -280,7 +280,8 @@ public final class SMCClient: @unchecked Sendable {
                 | (UInt32(bytes[1]) << 8)
                 | (UInt32(bytes[2]) << 16)
                 | (UInt32(bytes[3]) << 24)
-            return Double(Float(bitPattern: bits))
+            let value = Double(Float(bitPattern: bits))
+            return value.isFinite ? value : nil
         case fpe2 where bytes.count == 2:
             let raw = (UInt16(bytes[0]) << 8) | UInt16(bytes[1])
             return Double(raw) / 4.0
