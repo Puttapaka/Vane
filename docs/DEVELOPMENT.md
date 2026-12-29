@@ -32,7 +32,7 @@ Move `build/Vane.app` to `/Applications/Vane.app`, then enable **Open at login**
 |---------|-------------|
 | `./scripts/build_app.sh` | Builds release `Vane` + `vane-smc-helper`, generates `AppIcon.icns`, assembles and ad-hoc signs `build/Vane.app` |
 | `./scripts/package_release.sh` | Builds and packs `build/Vane-<version>.zip` with its SHA-256 |
-| `swift test --scratch-path .build` | Runs unit test suite (29 tests) |
+| `swift test --scratch-path .build` | Runs the unit tests |
 | `killall Vane 2>/dev/null \|\| true; open "build/Vane.app"` | Restarts the running app |
 | `VANE_PREVIEW=1 .build/debug/Vane` | Runs with simulated fans (`1` to `4`) and never touches hardware. Add `VANE_PREVIEW_HEAT=26` to raise temperatures |
 | `swift scripts/generate_icon.swift build/AppIcon.icns` | Regenerates only the app icon via `ImageIO` |
@@ -70,7 +70,7 @@ Sources/
       ChipInfo.swift                   This Mac's chip name and cores
       DayHistory.swift                 The last 24 hours, saved on this Mac
       FanCheck.swift                   The three-speed fan check
-      Airflow.swift                    Works out where air goes and how warm it gets
+      Airflow.swift                    How fan speed becomes blade turns and moving air
       ThermalCurve.swift               Piecewise-linear curve presets and evaluator
       FanController.swift              Adaptive polling, serial write queue, cooldown, safety, prefs
     SMC/
@@ -80,16 +80,16 @@ Sources/
       StatusBarController.swift        NSStatusItem + fixed-size NSPopover controller
     UI/
       Theme.swift                      Surface colours, Heat colour scale, type, scroll listener
-      TunnelView.swift                 The tunnel: parts, intake control and air drawing
-      ModeBar.swift                    Modes and cool down
-      Readouts.swift                   Fan speed and status
+      MacModel.swift                   Where each part of the Mac stands, and how it is drawn
+      MacScene.swift                   The layers together, with labels and controls
+      FanAirView.swift                 Draws the turning fan and its air with Metal
+      SpeedSlider.swift                Sets a fan’s speed
+      ModeList.swift                   Modes and cool down
       HistoryRibbon.swift              Last 90 seconds as a ribbon
       CurveEditorView.swift            4-point response curve editor
       AutomationSettings.swift         App rules and time controls in Settings
       BusyAppsView.swift               The busy apps list
       SavedCurvesMenu.swift            Choose, name, add and remove curves
-      AirView.swift                    Draws the moving air with Metal
-      BoardView.swift                  Board layout, circuits, chips, fins and battery cells
       CurveMenu.swift                  In-window menu for the temperature the curve follows
       MainWindowView.swift             Main window layout
       PopoverView.swift                Menu bar panel
@@ -101,7 +101,9 @@ docs/
     ADR-001-smc-and-one-time-helper.md
     ADR-002-liquid-glass-tachometer-and-motion.md   (superseded)
     ADR-003-vent-interface.md                       (superseded)
-    ADR-004-wind-tunnel-interface.md
+    ADR-004-wind-tunnel-interface.md                (superseded)
+    ADR-005-automation.md
+    ADR-006-taken-apart-interface.md
 ```
 
 ## Documentation & Decisions
@@ -109,8 +111,9 @@ docs/
 - [ADR-001: Direct AppleSMC and one-time scoped helper](decisions/ADR-001-smc-and-one-time-helper.md)
 - [ADR-002: Native Liquid Glass tachometer and motion system](decisions/ADR-002-liquid-glass-tachometer-and-motion.md) (superseded)
 - [ADR-003: The vent interface](decisions/ADR-003-vent-interface.md) (superseded)
-- [ADR-004: The wind tunnel interface](decisions/ADR-004-wind-tunnel-interface.md)
+- [ADR-004: The wind tunnel interface](decisions/ADR-004-wind-tunnel-interface.md) (superseded)
 - [ADR-005: Working by itself](decisions/ADR-005-automation.md)
+- [ADR-006: The Mac, taken apart](decisions/ADR-006-taken-apart-interface.md)
 
 ## Requirements
 
@@ -128,7 +131,7 @@ docs/
 - **Never decide anything from a temperature unless `hasTemperatures` is true.**
 - **Test control logic with `FakeMac`** in `FanControlTests.swift`, which stands in for the fans, sensors and password prompt.
 - **Measure before adding motion, blur or shadows.** They can cost more than everything else in the window.
-- **Colour means temperature.** Read [ADR-004](decisions/ADR-004-wind-tunnel-interface.md) before changing the interface.
+- **Warm colour means heat.** Read [ADR-006](decisions/ADR-006-taken-apart-interface.md) before changing the interface.
 
 ## Publishing a release
 

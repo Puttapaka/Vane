@@ -2,9 +2,9 @@
 <h1 align="center">Vane</h1>
 <p align="center">See how hot your Mac is, and decide how fast its fan runs.<br>Free, open source, and native to macOS.</p>
 
-![Vane's main window: air flowing past the CPU, GPU, SoC and battery, with history and modes below](docs/images/main-light.png)
+![Vane's main window: a Mac taken apart in 3D, with its fan, chip and battery labelled](docs/images/main-light.png)
 
-Vane shows the air moving through your Mac. It flows around the chips on the logic board, through their heat sink fins and between the battery cells, and warms up as it passes the hot ones. Drag the intake on the left to set the speed, and watch the air widen and quicken as the fan catches up.
+Vane shows your Mac taken apart. The fan turns and blows harder as it speeds up, the chip changes colour with heat, and each control sits beside its part. Drag the slider next to the fan to set the speed, and watch the fan catch up.
 
 *Screenshots use sample readings.*
 
@@ -24,7 +24,7 @@ Vane shows the air moving through your Mac. It flows around the chips on the log
 
 Drag the four points to choose how hard the fan works at each temperature. The curve can follow the CPU, GPU, SoC or whichever is hottest, and it can never slow the fan down as your Mac heats up. Save up to six curves and switch between them from the menu bar.
 
-![The fan curve, with four draggable points and a marker for the current temperature](docs/images/curve.png)
+![The fan curve, with four draggable points, the current temperature and where the Mac has just been](docs/images/curve.png)
 
 ### See what's heating your Mac
 
@@ -46,15 +46,9 @@ Choosing a mode yourself always wins.
 
 Vane can run the fan at three speeds and tell you if it doesn't reach them, which can mean it's blocked or worn.
 
-### Watch it at rest
-
-When the fan is off, the intake shuts and warm air rises from the hottest parts.
-
-![Vane with the fan off](docs/images/off.png)
-
 ### Control it from the menu bar
 
-<img src="docs/images/panel.png" width="350" alt="The menu bar panel with speed, airflow, modes and cool down">
+<img src="docs/images/panel.png" width="350" alt="The menu bar panel with the fan, chip, speed, modes and cool down">
 
 ### Make it yours
 

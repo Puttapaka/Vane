@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.0
+
+A new design, drawn from scratch. Your Mac, taken apart.
+
+- The fan, heat pipe, chip, batteries and case float apart in 3D. The blades turn faster and the air blows harder as the fan speeds up, and the chip changes colour with heat.
+- Every control sits beside the part it belongs to: the speed by the fan, the busiest app by the chip, and **Auto on battery** by the battery.
+- Set the speed with a slider. The knob is the speed you asked for, and the dark line shows how close the fan is.
+- **Fan curve**, **Today** and **Busy apps** each have a full page. The curve also shows where your Mac has just been.
+- Macs with two fans show both, each with its own slider.
+- New menu bar panel, Settings, app icon and menu bar icon, in light and dark.
+
 ## 1.2.1
 
 - With its window closed, Vane now uses about a tenth of the processor time it did, and about half the memory.

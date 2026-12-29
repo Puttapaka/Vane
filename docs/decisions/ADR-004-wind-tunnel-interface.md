@@ -1,7 +1,7 @@
 # ADR-004: The wind tunnel interface
 
 ## Status
-Accepted. Supersedes ADR-003.
+Superseded by [ADR-006](ADR-006-taken-apart-interface.md). Supersedes ADR-003.
 
 ## Date
 2026-12-26

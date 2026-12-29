@@ -13,7 +13,7 @@ struct RibbonPoint: Equatable {
     var app: String?
 }
 
-/// Time as one ribbon of air: thicker when the fan ran faster, coloured by the hottest temperature.
+/// Time as one ribbon: thicker when the fan ran faster, coloured by the hottest temperature.
 struct HistoryRibbon: View {
     let points: [RibbonPoint]
     /// The right edge.
@@ -46,8 +46,6 @@ struct HistoryRibbon: View {
             }
             HStack {
                 Text(startLabel)
-                Spacer()
-                Text("Thicker is faster, warmer colour is hotter")
                 Spacer()
                 Text("now")
             }

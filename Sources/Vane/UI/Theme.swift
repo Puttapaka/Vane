@@ -6,33 +6,21 @@ import SwiftUI
 import AppKit
 import VaneCore
 
-/// Surfaces and ink. Nothing here carries meaning by hue; hue is reserved for temperature (see `Heat`).
+/// Surfaces and ink: a photo studio, light or dark. Nothing here carries meaning by hue, which is kept for heat.
 enum Skin {
-    static let bodyTop = dynamic(light: 0xF4F7F7, dark: 0x1D282D)
-    static let bodyBottom = dynamic(light: 0xDCE5E8, dark: 0x162024)
-    /// Inside the tunnel.
-    static let tunnel = dynamic(light: 0xFCFDFD, dark: 0x0D1417)
-    /// The band the modes stand on, and labels over the tunnel.
-    static let frame = dynamic(light: 0x24343B, dark: 0x080D0F)
-    /// The intake shutters: always clearly apart from the tunnel behind them.
-    static let shutter = dynamic(light: 0x24343B, dark: 0x51656E)
-    /// The logic board and what is on it. All neutral, and quieter than the air passing over.
-    static let board = dynamic(light: 0xEFF4F5, dark: 0x131F24)
-    static let trace = dynamic(light: 0xC9D6DA, dark: 0x2B414B)
-    static let traceStrong = dynamic(light: 0xB6C6CB, dark: 0x3A535E)
-    static let component = dynamic(light: 0xB4C2C7, dark: 0x31464F)
-    static let contact = dynamic(light: 0xDDE6E8, dark: 0x4A5F68)
-    static let sink = dynamic(light: 0xE3EAEC, dark: 0x17242A)
-    static let fin = dynamic(light: 0x8FA1A8, dark: 0x6B8089)
-    static let package = dynamic(light: 0x31434B, dark: 0x2B3D45)
-    static let ink = dynamic(light: 0x16242B, dark: 0xEEF4F5)
-    static let inkSecondary = dynamic(light: 0x4C5E66, dark: 0x9FB1B8)
-    static let line = dynamic(light: 0xB9C6CB, dark: 0x34454C)
-    static let onFrame = Color(red: 0.97, green: 0.98, blue: 0.98)
-    static let onFrameSecondary = Color(red: 0.70, green: 0.77, blue: 0.80)
+    /// Middle and edge of the backdrop.
+    static let studioLight = dynamic(light: 0xF3F3F2, dark: 0x34373A)
+    static let studioEdge = dynamic(light: 0xCFCFCD, dark: 0x17181A)
+    /// Menus, knobs, and text on ink.
+    static let surface = dynamic(light: 0xFBFBFA, dark: 0x1C1E20)
+    static let ink = dynamic(light: 0x1B1C1D, dark: 0xF2F3F3)
+    static let inkSecondary = dynamic(light: 0x4C4E50, dark: 0xB4B7B9)
+    static let line = dynamic(light: 0xB6B8B9, dark: 0x4A4D50)
+    /// Empty part of a slider or bar, and a switch that is off.
+    static let track = dynamic(light: 0xA9ABAD, dark: 0x5B5F63)
 
-    static var body: LinearGradient {
-        LinearGradient(colors: [bodyTop, bodyBottom], startPoint: .top, endPoint: .bottom)
+    static var studio: RadialGradient {
+        RadialGradient(colors: [studioLight, studioEdge], center: UnitPoint(x: 0.5, y: 0.52), startRadius: 0, endRadius: 720)
     }
 
     static func dynamic(light: Int, dark: Int) -> Color {
@@ -48,77 +36,83 @@ enum Skin {
     }
 }
 
-/// The only source of hue in the app: sea blue when cool, through sage and amber to red when hot.
+extension Color {
+    init(hex: Int) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// What heat looks like: plain metal when cool, then amber, orange and red.
 enum Heat {
-    typealias RGB = (Double, Double, Double)
+    struct RGB: Equatable {
+        var red, green, blue: Double
+        init(_ red: Double, _ green: Double, _ blue: Double) {
+            self.red = red
+            self.green = green
+            self.blue = blue
+        }
+    }
 
     private static let stops: [(celsius: Double, rgb: RGB)] = [
-        (30, (0.16, 0.48, 0.56)),
-        (46, (0.33, 0.65, 0.67)),
-        (56, (0.74, 0.74, 0.54)),
-        (64, (0.92, 0.63, 0.27)),
-        (74, (0.91, 0.41, 0.18)),
-        (92, (0.80, 0.19, 0.13))
+        (34, RGB(0.70, 0.72, 0.72)),
+        (46, RGB(0.87, 0.80, 0.62)),
+        (55, RGB(0.93, 0.73, 0.38)),
+        (65, RGB(0.94, 0.54, 0.24)),
+        (76, RGB(0.88, 0.33, 0.14)),
+        (92, RGB(0.73, 0.13, 0.09))
     ]
 
     static func color(_ celsius: Double) -> Color {
-        color(sample(celsius))
-    }
-
-    /// Air that has not warmed up is a quiet slate; it takes on the temperature colour as it heats.
-    static func airRGB(_ celsius: Double, isDark: Bool) -> RGB {
-        let slate: RGB = isDark ? (0.46, 0.57, 0.62) : (0.60, 0.69, 0.73)
-        guard celsius < 46 else { return sample(celsius) }
-        return blend(slate, sample(46), max(0, (celsius - 31) / 15))
-    }
-
-    /// Text on a surface of this temperature.
-    static func ink(on celsius: Double) -> Color {
-        celsius < 42 || celsius > 84 ? .white : Color(red: 0.09, green: 0.14, blue: 0.17)
+        let rgb = rgb(celsius)
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
     static func gradient(from low: Double, to high: Double) -> Gradient {
-        Gradient(colors: (0...12).map { color(low + (high - low) * Double($0) / 12) })
+        Gradient(colors: (0...14).map { color(low + (high - low) * Double($0) / 14) })
     }
 
-    private static func color(_ rgb: RGB) -> Color { Color(red: rgb.0, green: rgb.1, blue: rgb.2) }
-
-    private static func blend(_ a: RGB, _ b: RGB, _ t: Double) -> RGB {
-        (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
-    }
-
-    private static func sample(_ celsius: Double) -> RGB {
+    static func rgb(_ celsius: Double) -> RGB {
         guard celsius > stops[0].celsius else { return stops[0].rgb }
         for (low, high) in zip(stops, stops.dropFirst()) where celsius <= high.celsius {
-            return blend(low.rgb, high.rgb, (celsius - low.celsius) / (high.celsius - low.celsius))
+            let t = (celsius - low.celsius) / (high.celsius - low.celsius)
+            return RGB(
+                low.rgb.red + (high.rgb.red - low.rgb.red) * t,
+                low.rgb.green + (high.rgb.green - low.rgb.green) * t,
+                low.rgb.blue + (high.rgb.blue - low.rgb.blue) * t
+            )
         }
         return stops[stops.count - 1].rgb
     }
 }
 
 enum Motion {
-    /// Shutters, air and selection: quick start, no overshoot.
+    /// The Mac coming apart.
+    static let open = Animation.timingCurve(0.2, 0.9, 0.25, 1.0, duration: 0.95).delay(0.15)
+    /// Sliders: quick start, no overshoot.
     static let settle = Animation.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.5)
 }
 
 extension Font {
-    /// The app's typeface. Avenir Next ships with macOS.
-    static func vane(_ size: CGFloat, _ weight: Font.Weight = .medium) -> Font {
-        .custom("Avenir Next", fixedSize: size).weight(weight)
+    /// The app's typeface: San Francisco, as in the rest of macOS.
+    static func vane(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight)
     }
 }
 
 /// Plain text action.
 struct QuietButtonStyle: ButtonStyle {
     var prominent = false
+    var size: CGFloat = 13
+    /// Extra height above and below, for easier clicking.
+    var inset: CGFloat = 4
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.vane(13, prominent ? .bold : .medium))
+            .font(.vane(size, prominent ? .bold : .medium))
             .foregroundStyle(prominent || hovering ? Skin.ink : Skin.inkSecondary)
             .opacity(configuration.isPressed ? 0.6 : 1)
-            .padding(.vertical, 4)
+            .padding(.vertical, inset)
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
     }

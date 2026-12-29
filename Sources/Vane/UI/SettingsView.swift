@@ -6,7 +6,7 @@ import SwiftUI
 import AppKit
 import VaneCore
 
-/// Settings, in the same colours and type as the main window.
+/// Settings, in the same studio as the main window.
 struct SettingsView: View {
     @Bindable var controller: FanController
 
@@ -15,7 +15,6 @@ struct SettingsView: View {
     @AppStorage(HeatAlerts.key) private var heatAlerts = false
     @State private var alertsRefused = false
     @State private var page: Page = .general
-    private var celsius: Double { controller.primaryTemperature }
 
     enum Page: String, CaseIterable {
         case general, automatic, fan
@@ -37,7 +36,8 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 18) {
                 Text("Settings")
-                    .font(.vane(32))
+                    .font(.vane(24, .bold))
+                    .tracking(-0.4)
                     .foregroundStyle(Skin.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -76,7 +76,7 @@ struct SettingsView: View {
         .padding(.bottom, 10)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .background(Skin.body.ignoresSafeArea())
+        .background(Skin.studio.ignoresSafeArea())
     }
 
     // MARK: - Pages
@@ -104,7 +104,7 @@ struct SettingsView: View {
         divider
         row("Hide the Dock icon", isOn: $controller.hideDockIcon)
         divider
-        row("Show air moving", detail: "Only while you’re using the window", isOn: $movingAir)
+        row("Show the fan and air moving", detail: "Only while you’re using the window", isOn: $movingAir)
     }
 
     @ViewBuilder
@@ -261,13 +261,12 @@ struct SettingsView: View {
                             .frame(height: 18)
                         Text(caption(for: style))
                             .font(.vane(11))
-                            .foregroundStyle(selected ? Skin.onFrame : Skin.onFrameSecondary)
-                        Capsule()
-                            .fill(selected ? Heat.color(max(46, celsius)) : .clear)
-                            .frame(width: 22, height: 3)
+                            .foregroundStyle(selected ? Skin.surface : Skin.inkSecondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(selected ? Skin.surface : Skin.ink)
+                    .background(selected ? Skin.ink : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(selected ? .clear : Skin.line, lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -275,26 +274,20 @@ struct SettingsView: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 7)
-        .frame(height: 86)
-        .background(Skin.frame)
+        .padding(.horizontal, margin)
+        .frame(height: 68)
     }
 
     private func menuBarPreview(_ style: MenuBarStyle) -> some View {
         let speed = "\(Int(controller.primaryRPM.rounded()))"
         let temperature = controller.temperatureText
         return HStack(spacing: 5) {
-            Image(nsImage: StatusBarController.flowIcon(
-                openness: CGFloat(controller.fans.first?.currentFraction ?? 0),
-                solid: controller.mode != .auto || controller.cooldownSecondsRemaining > 0
-            ))
+            Image(nsImage: StatusBarController.fanIcon(solid: controller.mode != .auto || controller.isCoolingDown))
             if style == .both || style == .rpmOnly { Text(speed) }
             if style == .both || style == .tempOnly { Text(temperature) }
         }
         .font(.vane(12, .semibold))
         .monospacedDigit()
-        .foregroundStyle(Skin.onFrame)
         .lineLimit(1)
         .fixedSize()
     }
@@ -312,7 +305,7 @@ struct SettingsView: View {
 
     private func row(_ title: String, detail: String? = nil, isOn: Binding<Bool>) -> some View {
         Toggle(isOn: isOn) { rowLabel(title, detail: detail) }
-            .toggleStyle(HeatSwitchStyle(celsius: celsius, margin: margin))
+            .toggleStyle(RowSwitchStyle(margin: margin))
     }
 
     private func rowLabel(_ title: String, detail: String?) -> some View {
@@ -368,11 +361,9 @@ struct SettingsView: View {
     }
 }
 
-/// A switch whose colour is the current temperature.
-private struct HeatSwitchStyle: ToggleStyle {
-    let celsius: Double
+/// A whole row that works as a switch.
+private struct RowSwitchStyle: ToggleStyle {
     let margin: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         Button {
@@ -382,7 +373,7 @@ private struct HeatSwitchStyle: ToggleStyle {
             HStack {
                 configuration.label
                 Spacer()
-                track(isOn: configuration.isOn)
+                SwitchTrack(isOn: configuration.isOn, height: 25)
             }
             .padding(.horizontal, margin)
             .padding(.vertical, 8)
@@ -394,19 +385,6 @@ private struct HeatSwitchStyle: ToggleStyle {
             Toggle(isOn: configuration.$isOn) { configuration.label }
         }
     }
-
-    private func track(isOn: Bool) -> some View {
-        Capsule()
-            .fill(isOn ? Heat.color(max(46, celsius)) : Skin.line)
-            .overlay(alignment: isOn ? .trailing : .leading) {
-                Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
-                    .padding(3)
-            }
-            .frame(width: 44, height: 26)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isOn)
-    }
 }
 
 /// A small outlined button. Filled with ink when it is the current choice.
@@ -417,7 +395,7 @@ struct ChipStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 6)
         configuration.label
-            .foregroundStyle(selected ? Skin.tunnel : Skin.ink)
+            .foregroundStyle(selected ? Skin.surface : Skin.ink)
             .background(selected ? Skin.ink : Skin.line.opacity(hovering ? 0.4 : 0), in: shape)
             .overlay(shape.strokeBorder(selected ? .clear : Skin.line, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1)

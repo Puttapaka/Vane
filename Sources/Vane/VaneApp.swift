@@ -148,10 +148,10 @@ final class VaneAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.setContentSize(NSSize(width: 820, height: 720))
-        window.minSize = NSSize(width: 740, height: 664)
+        window.setContentSize(MainWindowView.idealSize)
+        window.minSize = MainWindowView.minSize
         window.center()
-        window.setFrameAutosaveName("VaneMainWindow")
+        window.setFrameAutosaveName("VaneWindow2")
         window.isReleasedWhenClosed = false
         window.delegate = self
         self.mainWindow = window

@@ -36,7 +36,7 @@ struct SavedCurvesMenu: View {
         }
         .padding(6)
         .frame(width: size.width, height: size.height)
-        .background(Skin.tunnel, in: plate)
+        .background(Skin.surface, in: plate)
         .overlay(plate.strokeBorder(Skin.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
         .background {

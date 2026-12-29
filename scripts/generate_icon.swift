@@ -7,11 +7,19 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-// App icon: air bending around a hot part, as in the main window (AppIcon.icns).
+// App icon: the fan from the main window, blowing warm air out through its fins (AppIcon.icns).
 let args = CommandLine.arguments
 let outputPath = args.count > 1 ? args[1] : "build/AppIcon.icns"
 let outputURL = URL(fileURLWithPath: outputPath)
 try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+extension CGPath {
+    /// Moved straight down on screen, which is the same step along both axes once tilted.
+    func shifted(_ step: CGFloat) -> CGPath {
+        var move = CGAffineTransform(translationX: step, y: step)
+        return copy(using: &move) ?? self
+    }
+}
 
 func renderIconImage(size: Int) -> CGImage? {
     let s = CGFloat(size)
@@ -31,68 +39,125 @@ func renderIconImage(size: Int) -> CGImage? {
     let corner = rect.width * 0.225
     let bgPath = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
 
-    typealias RGB = (CGFloat, CGFloat, CGFloat)
-    func color(_ c: RGB, _ alpha: CGFloat = 1) -> CGColor { CGColor(red: c.0, green: c.1, blue: c.2, alpha: alpha) }
-    func blend(_ a: RGB, _ b: RGB, _ t: CGFloat) -> RGB { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t) }
-    let slate: RGB = (0.42, 0.55, 0.61), sea: RGB = (0.27, 0.62, 0.65), amber: RGB = (0.95, 0.62, 0.24), ember: RGB = (0.90, 0.36, 0.15)
-    // warmth 0...1: slate, sea, amber, ember
-    func heat(_ w: CGFloat) -> RGB {
-        w < 0.35 ? blend(slate, sea, w / 0.35) : w < 0.7 ? blend(sea, amber, (w - 0.35) / 0.35) : blend(amber, ember, min(1, (w - 0.7) / 0.3))
+    func color(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
+        CGColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+    }
+    func gradient(_ colors: [CGColor], _ places: [CGFloat]) -> CGGradient {
+        CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: places)!
     }
 
     ctx.saveGState()
     ctx.addPath(bgPath)
     ctx.clip()
-    ctx.drawLinearGradient(
-        CGGradient(colorsSpace: cs, colors: [color((0.99, 1, 1)), color((0.84, 0.89, 0.91))] as CFArray, locations: [0, 1])!,
-        start: CGPoint(x: 0, y: rect.maxY), end: CGPoint(x: 0, y: rect.minY), options: []
+    ctx.drawRadialGradient(
+        gradient([color(0xFAFAF9), color(0xCDCDCB)], [0, 1]),
+        startCenter: CGPoint(x: rect.midX, y: rect.midY + s * 0.08), startRadius: 0,
+        endCenter: CGPoint(x: rect.midX, y: rect.midY), endRadius: rect.width * 0.72, options: .drawsAfterEndLocation
     )
 
-    // Fewer, thicker lines at small sizes so the bend stays legible.
-    let center = CGPoint(x: rect.minX + rect.width * 0.47, y: rect.midY)
-    let radius = rect.width * (size <= 32 ? 0.21 : 0.20)
-    let count = size <= 32 ? 6 : size <= 64 ? 10 : 16
-    let weight = rect.width * (size <= 32 ? 0.050 : size <= 64 ? 0.030 : 0.019)
-    let wall = (radius + weight * 1.7) * (radius + weight * 1.7)
-    ctx.setLineWidth(weight)
-    ctx.setLineCap(.round)
-    let step = rect.width / 150
-    for index in 0..<count {
-        var point = CGPoint(x: rect.minX - step, y: rect.minY + rect.height * (CGFloat(index) + 0.5) / CGFloat(count))
-        var warmth: CGFloat = 0
-        while point.x < rect.maxX + step {
-            let dx = point.x - center.x, dy = point.y - center.y
-            let squared = max(dx * dx + dy * dy, wall)
-            let u = 1 - wall * (dx * dx - dy * dy) / (squared * squared)
-            let v = -2 * wall * dx * dy / (squared * squared)
-            let length = max(0.05, (u * u + v * v).squareRoot())
-            let next = CGPoint(x: point.x + u / length * step, y: point.y + v / length * step)
-            let closeness = max(0, 1 - (squared.squareRoot() - radius) / (rect.width * 0.24))
-            warmth = min(1, warmth + closeness * closeness * 0.035)
-            ctx.setStrokeColor(color(heat(warmth)))
-            ctx.move(to: point)
-            ctx.addLine(to: next)
-            ctx.strokePath()
-            point = next
-        }
+    // The fan lies flat in its own coordinates, 0 to 112 across, and is tilted like the Mac in the window.
+    let zoom = rect.width / 226 * (size <= 32 ? 1.16 : 1)
+    let tilt = CGAffineTransform(
+        a: 0.866 * zoom, b: -0.5 * zoom, c: -0.866 * zoom, d: -0.5 * zoom,
+        tx: rect.midX - rect.width * 0.105, ty: rect.midY + rect.height * 0.16
+    )
+    func duct(_ inset: CGFloat = 0) -> CGPath {
+        let path = CGMutablePath()
+        let r = 56 - inset
+        path.move(to: CGPoint(x: 56 - r, y: inset))
+        path.addLine(to: CGPoint(x: 56 + r, y: inset))
+        path.addLine(to: CGPoint(x: 56 + r, y: 56))
+        path.addArc(center: CGPoint(x: 56, y: 56), radius: r, startAngle: 0, endAngle: .pi, clockwise: false)
+        path.closeSubpath()
+        return path
     }
 
-    // The part
-    let disc = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.03, color: color((0.08, 0.16, 0.20), 0.35))
-    ctx.setFillColor(color(ember))
-    ctx.fillEllipse(in: disc)
-    ctx.setShadow(offset: .zero, blur: 0, color: nil)
-    if size > 32 {
-        ctx.setStrokeColor(color((1, 1, 1), 0.55))
-        ctx.setLineWidth(rect.width * 0.010)
-        ctx.strokeEllipse(in: disc.insetBy(dx: rect.width * 0.022, dy: rect.width * 0.022))
+    // Warm air leaving through the fins.
+    ctx.saveGState()
+    ctx.concatenate(tilt)
+    let streams = size <= 32 ? 3 : 6
+    for index in 0..<streams {
+        let share = (CGFloat(index) + 0.5) / CGFloat(streams)
+        let x = 4 + 104 * share
+        let reach = 84 + 18 * sin(CGFloat(index) * 2.1 + 0.6)
+        let half = 104 / CGFloat(streams) * 0.36
+        // A soft ribbon with a slight bend, fading as it goes.
+        let stream = CGMutablePath()
+        let bend = (share - 0.5) * 30
+        stream.move(to: CGPoint(x: x - half, y: -6))
+        stream.addQuadCurve(to: CGPoint(x: x - half + bend, y: -reach), control: CGPoint(x: x - half, y: -reach * 0.5))
+        stream.addLine(to: CGPoint(x: x + half + bend, y: -reach))
+        stream.addQuadCurve(to: CGPoint(x: x + half, y: -6), control: CGPoint(x: x + half, y: -reach * 0.5))
+        stream.closeSubpath()
+        ctx.saveGState()
+        ctx.addPath(stream)
+        ctx.clip()
+        ctx.drawLinearGradient(gradient([color(0xE0531F), color(0xF08A3C), color(0xF5B468, 0)], [0, 0.42, 1]), start: CGPoint(x: x, y: -6), end: CGPoint(x: x, y: -reach), options: [])
+        ctx.restoreGState()
     }
+    ctx.restoreGState()
+
+    // Body, drawn in steps from the bottom up.
+    ctx.saveGState()
+    ctx.concatenate(tilt)
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.03), blur: s * 0.05, color: color(0x000000, 0.45))
+    ctx.addPath(duct().shifted(18))
+    ctx.setFillColor(color(0x101112))
+    ctx.fillPath()
+    ctx.restoreGState()
+    for step in stride(from: CGFloat(18), to: 0, by: -0.5) {
+        ctx.addPath(duct().shifted(step))
+        ctx.setFillColor(color(0x111213))
+        ctx.fillPath()
+    }
+    if size > 32 {
+        for index in 0..<19 {
+            ctx.setFillColor(color(0x8A8E92))
+            ctx.fill(CGRect(x: 2 + CGFloat(index) * 6, y: -12, width: 3, height: 14).offsetBy(dx: 2, dy: 2))
+            ctx.setFillColor(color(0xDADDDF))
+            ctx.fill(CGRect(x: 2 + CGFloat(index) * 6, y: -12, width: 3, height: 14))
+        }
+    }
+    ctx.addPath(duct())
+    ctx.setFillColor(color(0x34383B))
+    ctx.fillPath()
+    ctx.addPath(duct(1))
+    ctx.setStrokeColor(color(0xFFFFFF, 0.28))
+    ctx.setLineWidth(1.4)
+    ctx.strokePath()
+
+    // The wheel. Fewer, thicker blades at small sizes.
+    let middle = CGPoint(x: 56, y: 56)
+    ctx.setFillColor(color(0x070808))
+    ctx.fillEllipse(in: CGRect(x: 7, y: 7, width: 98, height: 98))
+    let blades = size <= 32 ? 7 : size <= 64 ? 11 : 17
+    ctx.setLineWidth(size <= 32 ? 9 : size <= 64 ? 6.5 : 4.6)
+    ctx.setLineCap(.round)
+    for index in 0..<blades {
+        let angle = CGFloat(index) / CGFloat(blades) * 2 * .pi
+        func point(_ radius: CGFloat, _ turn: CGFloat) -> CGPoint {
+            CGPoint(x: middle.x + radius * cos(angle + turn), y: middle.y + radius * sin(angle + turn))
+        }
+        let light = 0.62 + 0.30 * cos(angle + 2.6)
+        ctx.setStrokeColor(CGColor(red: light, green: light * 1.02, blue: light * 1.04, alpha: 1))
+        ctx.move(to: point(20, 0))
+        ctx.addCurve(to: point(43, -0.62), control1: point(28, -0.06), control2: point(37, -0.28))
+        ctx.strokePath()
+    }
+    ctx.setFillColor(color(0x54595E))
+    ctx.fillEllipse(in: CGRect(x: 36, y: 36, width: 40, height: 40))
+    ctx.setStrokeColor(color(0xA9AFB4))
+    ctx.setLineWidth(1.8)
+    ctx.strokeEllipse(in: CGRect(x: 37.5, y: 37.5, width: 37, height: 37))
+    ctx.setFillColor(color(0xE6E9EB))
+    ctx.fillEllipse(in: CGRect(x: 51, y: 51, width: 10, height: 10))
+    ctx.restoreGState()
     ctx.restoreGState()
 
     // Hairline edge, so the pale icon holds its shape on white.
     ctx.addPath(bgPath)
-    ctx.setStrokeColor(color((0.10, 0.18, 0.22), 0.16))
+    ctx.setStrokeColor(color(0x1B1C1D, 0.16))
     ctx.setLineWidth(max(0.5, s * 0.004))
     ctx.strokePath()
 

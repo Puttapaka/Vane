@@ -6,172 +6,232 @@ import SwiftUI
 import AppKit
 import VaneCore
 
+/// The window: what the fan is doing and its modes on the left, the Mac or one of the other pages beside them.
 struct MainWindowView: View {
     @Bindable var controller: FanController
     let onOpenSettings: () -> Void
 
-    @State private var pane: Pane = .history
+    static let idealSize = CGSize(width: 1000, height: 720)
+    static let minSize = CGSize(width: 860, height: 640)
+
+    @State private var page: Page = .mac
     @State private var draftRPM: Double?
     @State private var inspected: RibbonPoint?
     @State private var openMenu: Menu?
+    /// The Mac comes apart once, when the window opens.
+    @State private var lift = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Pane: CaseIterable {
-        case history, day, apps, curve
+    private enum Page: CaseIterable {
+        case mac, curve, today, apps
         var title: String {
             switch self {
-            case .history: "Now"
-            case .day: "Today"
-            case .apps: "Busy apps"
+            case .mac: "Your Mac"
             case .curve: "Fan curve"
+            case .today: "Today"
+            case .apps: "Busy apps"
             }
         }
     }
 
     private enum Menu { case curves, source }
 
-    private let margin: CGFloat = 28
-
     var body: some View {
         VStack(spacing: 0) {
-            titleBar
-
-            Readouts(controller: controller, draftRPM: draftRPM)
-                .padding(.horizontal, margin)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
-
-            TunnelView(controller: controller, draftRPM: $draftRPM)
-                .frame(minHeight: 260)
-
-            detailPane
-
-            ModeBar(controller: controller)
-
-            if let notice {
-                noticeBar(notice)
+            HStack(spacing: 0) {
+                sidebar
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            if let notice { noticeBar(notice) }
         }
-        .frame(minWidth: 740, idealWidth: 820, maxWidth: .infinity, minHeight: 664, idealHeight: 720, maxHeight: .infinity)
-        .background(Skin.body)
-        .overlayPreferenceValue(CurveMenuAnchor.self) { anchor in
-            if let openMenu, let anchor {
-                GeometryReader { geo in
-                    let button = geo[anchor]
-                    let size = openMenu == .source ? CurveMenu.size : SavedCurvesMenu.size(for: controller)
-                    // A click anywhere else closes the menu.
-                    Color.clear
-                        .contentShape(Rectangle())
-                        .onTapGesture { self.openMenu = nil }
-                    Group {
-                        if openMenu == .source {
-                            CurveMenu(controller: controller) { self.openMenu = nil }
-                        } else {
-                            SavedCurvesMenu(controller: controller) { self.openMenu = nil }
-                        }
-                    }
-                        .offset(
-                            x: min(button.maxX, geo.size.width - 12) - size.width,
-                            y: min(button.maxY + 4, geo.size.height - 8 - size.height)
-                        )
-                }
-            }
-        }
+        .frame(
+            minWidth: Self.minSize.width, idealWidth: Self.idealSize.width, maxWidth: .infinity,
+            minHeight: Self.minSize.height, idealHeight: Self.idealSize.height, maxHeight: .infinity
+        )
+        .background(Skin.studio)
+        .overlayPreferenceValue(CurveMenuAnchor.self) { anchor in menu(at: anchor) }
         .ignoresSafeArea()
         .onChange(of: controller.mode) { _, mode in
-            if mode == .custom, !controller.isHoldingSpeed { pane = .curve }
+            if mode == .custom, !controller.isHoldingSpeed { page = .curve }
+        }
+        .onAppear {
+            guard lift == 0 else { return }
+            withAnimation(reduceMotion ? nil : Motion.open) { lift = 1 }
         }
     }
 
-    // MARK: - Title bar
+    // MARK: - Left side
 
-    private var titleBar: some View {
-        HStack {
-            Spacer()
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 14))
-                    .frame(width: 28, height: 20)
-            }
-            .buttonStyle(QuietButtonStyle())
-            .accessibilityLabel("Settings")
-            .help("Settings (⌘,)")
-        }
-        .padding(.trailing, 2) // Centres the gear 16pt from the edge, mirroring the close button.
-        .frame(height: 28)
-    }
-
-    // MARK: - History and curve
-
-    private var detailPane: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 18) {
-                ForEach(Pane.allCases, id: \.self) { item in
-                    Button(item.title) {
-                        pane = item
-                        openMenu = nil
-                    }
-                    .buttonStyle(QuietButtonStyle(prominent: pane == item))
-                    .accessibilityAddTraits(pane == item ? .isSelected : [])
-                }
-                Spacer()
-                switch pane {
-                case .history, .day:
-                    if let inspected {
-                        Text(describe(inspected))
-                            .font(.vane(13, .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Skin.ink)
-                            .lineLimit(1)
-                    }
-                case .apps:
-                    Text("100% is one processor core")
-                        .font(.vane(12))
-                        .foregroundStyle(Skin.inkSecondary)
-                case .curve:
-                    curveControls
-                }
-            }
-            .frame(height: 28)
-
-            switch pane {
-            case .history:
-                HistoryRibbon.recent(controller.history, maxRPM: maxRPM, inspected: $inspected)
-                    .frame(height: 92)
-            case .day:
-                if controller.day.count > 1 {
-                    HistoryRibbon.day(controller.day, maxRPM: maxRPM, inspected: $inspected)
-                        .frame(height: 92)
-                } else {
-                    Text("Your day fills in minute by minute while Vane is open.")
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(draftRPM == nil ? controller.fanActivityLabel : "Release to hold this speed")
+                    // Steps back when another page has its own title.
+                    .font(.vane(page == .mac ? 23 : 16, page == .mac ? .bold : .semibold))
+                    .tracking(page == .mac ? -0.4 : 0)
+                    .monospacedDigit()
+                    .foregroundStyle(Skin.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let automation = controller.activeAutomation {
+                    Text(automation.label)
                         .font(.vane(13))
                         .foregroundStyle(Skin.inkSecondary)
-                        .frame(height: 92)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            case .apps:
-                BusyAppsView(apps: controller.busyApps)
-                    .frame(height: 92)
-            case .curve:
+            }
+            .frame(width: page == .mac ? 206 : 166, alignment: .leading)
+            .padding(.leading, 16)
+            // Room for the longest sentence, so the modes below never move.
+            .frame(height: 128, alignment: .topLeading)
+
+            ModeList(controller: controller)
+                .frame(width: 148)
+
+            Spacer(minLength: 12)
+
+            ForEach(Page.allCases, id: \.self) { item in
+                Button(item.title) {
+                    page = item
+                    openMenu = nil
+                }
+                .buttonStyle(QuietButtonStyle(prominent: page == item, size: 15, inset: 7))
+                .accessibilityAddTraits(page == item ? .isSelected : [])
+            }
+            .padding(.leading, 16)
+            Button("Settings", action: onOpenSettings)
+                .buttonStyle(QuietButtonStyle(size: 15, inset: 7))
+                .padding(.leading, 16)
+                .help("Settings (⌘,)")
+        }
+        .padding(.leading, 16)
+        .padding(.top, 58)
+        .padding(.bottom, 18)
+        .frame(width: 214, alignment: .leading)
+    }
+
+    // MARK: - Pages
+
+    @ViewBuilder
+    private var content: some View {
+        switch page {
+        case .mac:
+            MacStage(controller: controller, draftRPM: $draftRPM, lift: lift) { page = .apps }
+        case .curve:
+            sheet {
+                curveControls
+            } body: {
                 CurveEditorView(
                     points: controller.customCurve,
                     currentTemperature: controller.hasTemperatures ? controller.curveControlTemperature : nil,
+                    // The trail is of the hottest part, so it only belongs here when the curve follows that.
+                    trail: controller.curveSensorSource == .peak ? controller.history : [],
                     unit: controller.temperatureUnit,
                     onUpdate: { controller.updateCurvePoint(id: $0, temperature: $1, fanFraction: $2) }
                 )
-                .frame(height: 92)
+                Text("Drag a point to choose how fast the fan runs at that temperature. 0% is the fan’s slowest speed."
+                    + (controller.curveSensorSource == .peak ? " The dotted line is where your Mac has just been." : ""))
+                    .font(.vane(13))
+                    .foregroundStyle(Skin.inkSecondary)
+                    .padding(.top, 10)
+            }
+        case .today:
+            sheet {
+                if let inspected {
+                    Text(describe(inspected))
+                        .font(.vane(14, .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Skin.ink)
+                        .lineLimit(1)
+                }
+            } body: {
+                if controller.day.count > 1 {
+                    HistoryRibbon.day(controller.day, maxRPM: maxRPM, inspected: $inspected)
+                } else {
+                    Text("Your day fills in minute by minute while Vane is open.")
+                        .font(.vane(14))
+                        .foregroundStyle(Skin.inkSecondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                Text("Last 90 seconds")
+                    .font(.vane(17, .bold))
+                    .foregroundStyle(Skin.ink)
+                    .padding(.top, 26)
+                    .padding(.bottom, 8)
+                HistoryRibbon.recent(controller.history, maxRPM: maxRPM, inspected: $inspected)
+                    .frame(maxHeight: 130)
+                Text("Thicker is faster. Warmer colour is hotter.")
+                    .font(.vane(13))
+                    .foregroundStyle(Skin.inkSecondary)
+                    .padding(.top, 12)
+            }
+        case .apps:
+            sheet {
+                EmptyView()
+            } body: {
+                BusyAppsView(apps: controller.busyApps)
+                Text("100% is one processor core, so a busy app can go above it.")
+                    .font(.vane(13))
+                    .foregroundStyle(Skin.inkSecondary)
             }
         }
-        .padding(.horizontal, margin)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+    }
+
+    private func sheet(@ViewBuilder controls: () -> some View, @ViewBuilder body: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 18) {
+                Text(page.title)
+                    .font(.vane(24, .bold))
+                    .tracking(-0.4)
+                    .foregroundStyle(Skin.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                controls()
+            }
+            .frame(height: 30)
+            .padding(.bottom, 20)
+            body()
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 36)
+        .padding(.top, 57)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var maxRPM: Double { controller.fans.map(\.maxRPM).max() ?? 6000 }
 
     private func describe(_ point: RibbonPoint) -> String {
         let reading = "\(controller.temperatureUnit.format(point.celsius, decimals: 0)) at \(rpmText(point.rpm)) rpm"
-        guard pane == .day else { return reading }
         let time = point.date.formatted(date: .omitted, time: .shortened)
         return "\(time): \(reading)" + (point.app.map { ", mostly \($0)" } ?? "")
+    }
+
+    // MARK: - Curve controls
+
+    @ViewBuilder
+    private func menu(at anchor: Anchor<CGRect>?) -> some View {
+        if let openMenu, let anchor {
+            GeometryReader { geo in
+                let button = geo[anchor]
+                let size = openMenu == .source ? CurveMenu.size : SavedCurvesMenu.size(for: controller)
+                // A click anywhere else closes the menu.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { self.openMenu = nil }
+                Group {
+                    if openMenu == .source {
+                        CurveMenu(controller: controller) { self.openMenu = nil }
+                    } else {
+                        SavedCurvesMenu(controller: controller) { self.openMenu = nil }
+                    }
+                }
+                .offset(
+                    x: min(button.maxX, geo.size.width - 12) - size.width,
+                    y: min(button.maxY + 4, geo.size.height - 8 - size.height)
+                )
+            }
+        }
     }
 
     private func menuButton(_ title: String, _ menu: Menu, help: String) -> some View {
@@ -185,7 +245,7 @@ struct MainWindowView: View {
                     .rotationEffect(.degrees(openMenu == menu ? 180 : 0))
             }
         }
-        .buttonStyle(QuietButtonStyle())
+        .buttonStyle(QuietButtonStyle(size: 14))
         .fixedSize()
         .anchorPreference(key: CurveMenuAnchor.self, value: .bounds) { openMenu == menu ? $0 : nil }
         .help(help)
@@ -194,9 +254,11 @@ struct MainWindowView: View {
     @ViewBuilder
     private var curveControls: some View {
         if controller.canUse(.custom), controller.mode != .custom || controller.isHoldingSpeed {
-            Button("Use curve") { controller.select(.custom) }
-                .buttonStyle(QuietButtonStyle(prominent: true))
-                .help("Let this curve set the fan speed")
+            Button { controller.select(.custom) } label: {
+                Text("Use curve").font(.vane(13, .semibold)).padding(.horizontal, 12).frame(height: 28)
+            }
+            .buttonStyle(ChipStyle(selected: true))
+            .help("Let this curve set the fan speed")
         }
         menuButton(
             controller.curves.first { $0.id == controller.activeCurveID }?.name ?? "Curves",
@@ -234,16 +296,14 @@ struct MainWindowView: View {
 
     private func noticeBar(_ notice: (icon: String, text: String)) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: notice.icon)
-                .foregroundStyle(Skin.inkSecondary)
-                .accessibilityHidden(true)
-            Text(notice.text)
-                .foregroundStyle(Skin.ink)
-                .lineLimit(2)
+            Image(systemName: notice.icon).accessibilityHidden(true)
+            Text(notice.text).lineLimit(2)
             Spacer(minLength: 0)
         }
         .font(.vane(13))
-        .padding(.horizontal, margin)
-        .padding(.vertical, 10)
+        .foregroundStyle(Skin.ink)
+        .padding(.horizontal, 32)
+        .padding(.vertical, 11)
+        .background(Skin.ink.opacity(0.07))
     }
 }
